@@ -1,11 +1,14 @@
 
 # src/wavewarn/heatwave/cap_feed.py
 
+import time
 from concurrent.futures import (
     ThreadPoolExecutor,
+    TimeoutError as FuturesTimeout,
     as_completed,
 )
-from typing import List
+from threading import Lock
+from typing import Dict, List, Tuple
 from urllib.parse import urljoin
 import xml.etree.ElementTree as ET
 
@@ -19,6 +22,43 @@ from .cap_parser import CAPParserError, parse_cap_feed
 # Fetching them concurrently prevents one slow CAP document from
 # blocking every alert behind it.
 MAX_CONCURRENT_CAP_REQUESTS = 8
+
+# Per-document timeout, and a deadline for one whole feed refresh, so a feed
+# with hundreds of slow items cannot hold a request for minutes.
+DOCUMENT_TIMEOUT = 15.0
+FEED_DEADLINE_SECONDS = 45.0
+
+# Busy feeds (India's SACHET feed can list hundreds of items) are capped to
+# the first N items, which RSS/Atom feeds list newest first.
+MAX_DOCUMENTS_PER_FEED = 150
+
+# A CAP document never changes once published (updates get a new document),
+# so parsed documents are cached by URL and only new items are downloaded.
+DOCUMENT_CACHE_SECONDS = 24 * 60 * 60
+_DOC_CACHE: Dict[str, Tuple[float, List[CAPAlert]]] = {}
+_DOC_CACHE_LOCK = Lock()
+
+
+def clear_document_cache() -> None:
+    with _DOC_CACHE_LOCK:
+        _DOC_CACHE.clear()
+
+
+def _cached_document(url: str) -> List[CAPAlert] | None:
+    with _DOC_CACHE_LOCK:
+        hit = _DOC_CACHE.get(url)
+    if hit is None or time.monotonic() - hit[0] > DOCUMENT_CACHE_SECONDS:
+        return None
+    return list(hit[1])
+
+
+def _store_document(url: str, alerts: List[CAPAlert]) -> None:
+    now = time.monotonic()
+    with _DOC_CACHE_LOCK:
+        _DOC_CACHE[url] = (now, list(alerts))
+        for k in [k for k, (t, _) in _DOC_CACHE.items()
+                  if now - t > DOCUMENT_CACHE_SECONDS]:
+            _DOC_CACHE.pop(k, None)
 
 
 def extract_cap_urls(
@@ -43,13 +83,28 @@ def extract_cap_urls(
 
     cap_urls: List[str] = []
 
+    atom = "{http://www.w3.org/2005/Atom}"
+    links: List[str] = []
+
     for item in root.findall(".//item"):
         link = item.find("link")
+        if link is not None and link.text:
+            links.append(link.text)
 
-        if link is None or not link.text:
-            continue
+    # Atom feeds: <entry><link href="..."/></entry>
+    for entry in root.findall(f".//{atom}entry"):
+        chosen = None
+        for link in entry.findall(f"{atom}link"):
+            href = link.get("href")
+            if not href:
+                continue
+            if chosen is None or "cap" in (link.get("type") or "").lower():
+                chosen = href
+        if chosen:
+            links.append(chosen)
 
-        url = link.text.strip()
+    for raw in links:
+        url = raw.strip()
 
         if not url:
             continue
@@ -130,54 +185,62 @@ def fetch_cap_alerts_from_feed(
     if not cap_urls:
         return []
 
+    cap_urls = cap_urls[:MAX_DOCUMENTS_PER_FEED]
+
     alerts: List[CAPAlert] = []
+    to_fetch: List[str] = []
+    for cap_url in cap_urls:
+        cached = _cached_document(cap_url)
+        if cached is None:
+            to_fetch.append(cap_url)
+        else:
+            alerts.extend(cached)
+
+    if not to_fetch:
+        return alerts
 
     # ------------------------------------------------------------------
-    # STEP 2: Fetch individual CAP documents concurrently.
+    # STEP 2: Fetch new CAP documents concurrently, within a deadline.
     # ------------------------------------------------------------------
 
     worker_count = min(
         MAX_CONCURRENT_CAP_REQUESTS,
-        len(cap_urls),
+        len(to_fetch),
     )
+    doc_timeout = min(timeout, DOCUMENT_TIMEOUT)
 
-    with ThreadPoolExecutor(
-        max_workers=worker_count,
-    ) as executor:
-
+    executor = ThreadPoolExecutor(max_workers=worker_count)
+    try:
         future_to_url = {
             executor.submit(
                 _fetch_single_cap_alert,
                 cap_url,
-                timeout,
+                doc_timeout,
             ): cap_url
-            for cap_url in cap_urls
+            for cap_url in to_fetch
         }
 
-        for future in as_completed(
-            future_to_url,
-        ):
-            try:
-                parsed_alerts = future.result()
-
-            except (
-                CAPClientError,
-                CAPParserError,
+        try:
+            for future in as_completed(
+                future_to_url,
+                timeout=FEED_DEADLINE_SECONDS,
             ):
-                # This individual alert failed.
-                #
-                # Continue processing every other CAP document.
-                continue
+                try:
+                    parsed_alerts = future.result()
+                except Exception:
+                    # One bad or unreachable CAP document must not break
+                    # the whole official-source check. It is not cached,
+                    # so it is retried on the next refresh.
+                    continue
 
-            except Exception:
-                # External CAP sources can occasionally return
-                # unexpected content or trigger another network
-                # exception. One bad alert must not break the
-                # entire official-source check.
-                continue
+                _store_document(future_to_url[future], parsed_alerts)
+                alerts.extend(parsed_alerts)
 
-            alerts.extend(
-                parsed_alerts,
-            )
+        except FuturesTimeout:
+            # Deadline reached: use what arrived; the rest is fetched on
+            # the next refresh.
+            pass
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     return alerts

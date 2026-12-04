@@ -7,6 +7,21 @@ import httpx
 
 DEFAULT_TIMEOUT = 30.0
 
+# Fail fast on unreachable hosts; give slow-but-alive servers longer to send.
+CONNECT_TIMEOUT = 5.0
+
+# CAP feeds are small XML documents; refuse anything absurdly large.
+MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+
+
+def _timeout(total: float) -> httpx.Timeout:
+    return httpx.Timeout(total, connect=min(CONNECT_TIMEOUT, total))
+
+
+def _check_size(response: httpx.Response, url: str) -> None:
+    if len(response.content) > MAX_RESPONSE_BYTES:
+        raise CAPClientError(f"CAP response too large: {url}")
+
 
 class CAPClientError(RuntimeError):
     """Raised when a CAP feed cannot be retrieved."""
@@ -26,7 +41,7 @@ def fetch_cap_feed(
 
     try:
         with httpx.Client(
-            timeout=timeout,
+            timeout=_timeout(timeout),
             follow_redirects=True,
             headers={
                 "Accept": (
@@ -42,6 +57,7 @@ def fetch_cap_feed(
             response = client.get(url)
 
         response.raise_for_status()
+        _check_size(response, url)
 
     except httpx.HTTPError as exc:
         raise CAPClientError(f"Failed to fetch CAP feed: {url}") from exc
@@ -63,7 +79,7 @@ def fetch_cap_feed_bytes(
 
     try:
         with httpx.Client(
-            timeout=timeout,
+            timeout=_timeout(timeout),
             follow_redirects=True,
             headers={
                 "Accept": (
@@ -79,6 +95,7 @@ def fetch_cap_feed_bytes(
             response = client.get(url)
 
         response.raise_for_status()
+        _check_size(response, url)
 
     except httpx.HTTPError as exc:
         raise CAPClientError(f"Failed to fetch CAP feed: {url}") from exc

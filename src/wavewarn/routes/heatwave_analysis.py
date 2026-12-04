@@ -1046,6 +1046,9 @@ def _build_official_payload(
         "successful_feed_count": (
             result.successful_feed_count
         ),
+        "stale_feed_count": getattr(
+            result, "stale_feed_count", 0
+        ),
         "location_alert_count": len(
             result.alerts
         ),
