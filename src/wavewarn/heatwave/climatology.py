@@ -13,7 +13,10 @@ Caveat: reanalysis normals can differ from IMD station normals by about
 against heatwaves IMD actually declared.
 
 Normals change slowly, so they are fetched once per ~0.25 degree cell and
-cached on disk (and in memory). A failed fetch returns None; callers must
+cached on disk (and in memory). Cells for major Indian cities ship with the
+backend in data/normals_bundle.json.gz (built by wavewarn.tools.build_normals)
+so they never need the API. If a fetch fails, the nearest bundled cell within
+NEAREST_BUNDLE_MAX_DEG is used instead. A failed fetch returns None; callers must
 then fall back and say so. It never raises.
 """
 from __future__ import annotations
@@ -27,9 +30,15 @@ from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+import gzip
+
 import httpx
 
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+# Paid Open-Meteo plans use a separate host and an apikey parameter.
+CUSTOMER_ARCHIVE_URL = "https://customer-archive-api.open-meteo.com/v1/archive"
+BUNDLE_PATH = Path(__file__).resolve().parent.parent / "data" / "normals_bundle.json.gz"
+NEAREST_BUNDLE_MAX_DEG = 0.3  # about one grid cell
 BASE_START = "1981-01-01"
 BASE_END = "2010-12-31"
 BASE_PERIOD = "1981-2010"
@@ -175,12 +184,63 @@ def _from_json(js: dict) -> Optional[Normals]:
 # 429 Too Many Requests) the place is not retried for FAIL_COOLDOWN_S.
 FAIL_COOLDOWN_S = 120.0
 _failed: Dict[str, float] = {}
+# Set when Open-Meteo reported its daily limit (build script stops then).
+last_rate_limit_daily = False
 
 
 class RateLimited(Exception):
-    def __init__(self, retry_after: float):
-        super().__init__(f"Open-Meteo rate limit, retry after {retry_after:.0f}s")
+    def __init__(self, retry_after: float, daily: bool = False):
+        what = "daily limit reached" if daily else f"retry after {retry_after:.0f}s"
+        super().__init__(f"Open-Meteo rate limit, {what}")
         self.retry_after = retry_after
+        self.daily = daily
+
+
+_bundle: Optional[Dict[str, Normals]] = None
+
+
+def load_bundle(path: Optional[Path] = None) -> Dict[str, Normals]:
+    """Bundled normals keyed like the disk cache ("lat_lon"). Empty if missing."""
+    global _bundle
+    if _bundle is not None and path is None:
+        return _bundle
+    out: Dict[str, Normals] = {}
+    try:
+        with gzip.open(path or BUNDLE_PATH, "rt", encoding="utf-8") as f:
+            raw = json.load(f)
+        for key, js in (raw.get("cells") or {}).items():
+            n = _from_json(js)
+            if n is not None:
+                out[key] = n
+    except FileNotFoundError:
+        pass
+    except Exception:
+        out = {}
+    if path is None:
+        _bundle = out
+    return out
+
+
+def write_bundle(cells: Dict[str, Normals], path: Optional[Path] = None) -> Path:
+    target = path or BUNDLE_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": CACHE_VERSION,
+        "base_period": BASE_PERIOD,
+        "cells": {k: _to_json(v) for k, v in sorted(cells.items())},
+    }
+    with gzip.open(target, "wt", encoding="utf-8") as f:
+        json.dump(payload, f, separators=(",", ":"))
+    return target
+
+
+def _nearest_bundled(clat: float, clon: float) -> Optional[Normals]:
+    best, best_d = None, NEAREST_BUNDLE_MAX_DEG
+    for n in load_bundle().values():
+        d = max(abs(n.latitude - clat), abs(n.longitude - clon))
+        if d <= best_d:
+            best, best_d = n, d
+    return best
 
 
 def fetch_archive_daily(lat: float, lon: float, timeout: float = 60.0) -> dict:
@@ -192,14 +252,20 @@ def fetch_archive_daily(lat: float, lon: float, timeout: float = 60.0) -> dict:
         "daily": "temperature_2m_max,temperature_2m_min",
         "timezone": "auto",  # required for daily data
     }
+    url = ARCHIVE_URL
+    api_key = (os.getenv("OPEN_METEO_API_KEY") or "").strip()
+    if api_key:
+        url = CUSTOMER_ARCHIVE_URL
+        params["apikey"] = api_key
     with httpx.Client(timeout=timeout) as c:
-        r = c.get(ARCHIVE_URL, params=params, headers={"Accept": "application/json"})
+        r = c.get(url, params=params, headers={"Accept": "application/json"})
     if r.status_code == 429:
         try:
             wait = float(r.headers.get("Retry-After", "61"))
         except ValueError:
             wait = 61.0
-        raise RateLimited(wait)
+        daily = "daily" in r.text.lower()
+        raise RateLimited(wait, daily=daily)
     r.raise_for_status()
     return r.json()
 
@@ -221,12 +287,18 @@ def get_normals(
         if key in _mem:
             return _mem[key]
         failed_at = _failed.get(key)
+
+    bundled = load_bundle().get(key)
+    if bundled is not None:
+        with _lock:
+            _mem[key] = bundled
+        return bundled
     if (
         failed_at is not None
         and max_wait_s <= 0
         and time.monotonic() - failed_at < FAIL_COOLDOWN_S
     ):
-        return None
+        return _nearest_bundled(clat, clon)
 
     path = _cache_dir() / f"{key}.json"
     try:
@@ -246,7 +318,10 @@ def get_normals(
             js = fetch_archive_daily(clat, clon)
         except RateLimited as rl:
             wait = min(rl.retry_after, 120.0)
-            if waited + wait > max_wait_s:
+            if rl.daily or waited + wait > max_wait_s:
+                if rl.daily:
+                    global last_rate_limit_daily
+                    last_rate_limit_daily = True
                 break
             time.sleep(wait)
             waited += wait
@@ -255,7 +330,7 @@ def get_normals(
     if js is None:
         with _lock:
             _failed[key] = time.monotonic()
-        return None
+        return _nearest_bundled(clat, clon)
 
     try:
         d = js.get("daily") or {}
