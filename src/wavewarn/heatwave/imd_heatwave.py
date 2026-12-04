@@ -234,45 +234,78 @@ def _max_consecutive_severe(run_days: List[Dict[str, Any]]) -> int:
     return best
 
 
-def alert_level(days: List[Dict[str, Any]]) -> Dict[str, Any]:
+LEVEL_RANK = {"green": 0, "yellow": 1, "orange": 2, "red": 3}
+LEVEL_ACTION = {
+    "green": "No action needed",
+    "yellow": "Be aware",
+    "orange": "Be prepared",
+    "red": "Take action",
+}
+
+
+def _judge_run(run: List[Dict[str, Any]]) -> tuple[str, str]:
+    """IMD-style colour for one consecutive run of heatwave days."""
+    n = len(run)
+    sev = _max_consecutive_severe(run)
+    if sev > 2:
+        return "red", f"Severe heatwave on {sev} days in a row."
+    if n > 6:
+        return "red", f"{n} heatwave days in a row."
+    if sev >= 2:
+        return "orange", "Severe heatwave on 2 days in a row."
+    if n >= 4:
+        return "orange", f"{n} heatwave days in a row."
+    if n >= 2:
+        return "yellow", f"Heatwave conditions on {n} days in a row."
+    if sev == 1:
+        return "yellow", "One severe heatwave day."
+    return "yellow", "One heatwave day."
+
+
+def day_alert_levels(days: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    IMD-style colour level for the forecast window (WaveWarn estimate):
+    IMD-style colour for each day (WaveWarn estimate). Every day in a run of
+    heatwave days gets the colour of the whole run:
       red:    severe heatwave on more than 2 consecutive days, or more than
-              6 heatwave/severe days in a run
-      orange: severe heatwave on 2 consecutive days, or heatwave lasting
-              4+ days
-      yellow: heatwave conditions on 2+ consecutive days
-      green:  otherwise
-    A single heatwave day is reported as green with heat_day=True.
+              6 heatwave days in a row
+      orange: severe heatwave on 2 consecutive days, or 4+ heatwave days
+      yellow: any other heatwave day (IMD's yellow needs 2 days; WaveWarn
+              also flags a single day so a 45 C day is never shown green)
+      green:  not a heatwave day
     """
-    level, reason = "green", "No heatwave days in the forecast."
-    single_day = False
-    rank = {"green": 0, "yellow": 1, "orange": 2, "red": 3}
-    run: List[Dict[str, Any]] = []
+    out: List[Dict[str, Any]] = []
+    run: List[int] = []
 
-    def judge(r: List[Dict[str, Any]]):
-        n = len(r)
-        sev = _max_consecutive_severe(r)
-        if sev > 2 or n > 6:
-            return "red", f"{'Severe heatwave on ' + str(sev) + ' days in a row' if sev > 2 else str(n) + ' heatwave days in a row'}."
-        if sev >= 2 or n >= 4:
-            return "orange", f"{'Severe heatwave on 2 days in a row' if sev >= 2 else str(n) + ' heatwave days in a row'}."
-        if n >= 2:
-            return "yellow", f"Heatwave conditions on {n} days in a row."
-        return "green", None
+    def flush():
+        if not run:
+            return
+        lv, why = _judge_run([days[i] for i in run])
+        for i in run:
+            out[i] = {"level": lv, "action": LEVEL_ACTION[lv], "reason": why}
 
-    for d in days + [{"heatwave": {"status": "none"}}]:
-        if (d.get("heatwave") or {}).get("status") in ("heatwave", "severe_heatwave"):
-            run.append(d)
-            continue
-        if run:
-            lv, why = judge(run)
-            if len(run) == 1:
-                single_day = True
-            if rank[lv] > rank[level]:
-                level, reason = lv, why
-        run = []
+    for i, d in enumerate(days):
+        status = (d.get("heatwave") or {}).get("status")
+        if status == "unknown":
+            out.append({"level": "unknown", "action": None,
+                        "reason": "Not enough data to judge."})
+        else:
+            out.append({"level": "green", "action": LEVEL_ACTION["green"],
+                        "reason": "No heatwave."})
+        if status in ("heatwave", "severe_heatwave"):
+            run.append(i)
+        else:
+            flush()
+            run = []
+    flush()
+    return out
 
-    if level == "green" and single_day:
-        reason = "One heatwave day, not yet a heatwave spell."
-    return {"level": level, "reason": reason, "heat_day": single_day}
+
+def alert_level(days: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Highest day colour in the forecast window, with its reason and first date."""
+    levels = day_alert_levels(days)
+    best = {"level": "green", "action": LEVEL_ACTION["green"],
+            "reason": "No heatwave days in the forecast.", "date": None}
+    for d, lv in zip(days, levels):
+        if LEVEL_RANK.get(lv["level"], -1) > LEVEL_RANK[best["level"]]:
+            best = dict(lv, date=d.get("date"))
+    return best

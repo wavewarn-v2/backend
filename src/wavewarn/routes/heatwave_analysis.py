@@ -46,6 +46,7 @@ from ..heatwave.imd_heatwave import (
     RULE_PERCENTILE,
     alert_level,
     classify_day_imd,
+    day_alert_levels,
     classify_day_percentile,
     find_spells,
     normalize_region,
@@ -1614,11 +1615,17 @@ def heatwave_analysis_daily(
             "max_departure_c"
         )
 
-    window_alert = (
-        alert_level(daily_metrics)
-        if rule != RULE_HEAT_STRESS_FALLBACK
-        else None
-    )
+    if rule != RULE_HEAT_STRESS_FALLBACK:
+        for day, level in zip(
+            daily_metrics,
+            day_alert_levels(daily_metrics),
+        ):
+            day["alert"] = level
+        window_alert = alert_level(daily_metrics)
+    else:
+        for day in daily_metrics:
+            day["alert"] = None
+        window_alert = None
 
     primary_span = _primary_span(
         heatwave_spans

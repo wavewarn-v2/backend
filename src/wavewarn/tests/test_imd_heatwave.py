@@ -88,7 +88,8 @@ def test_spells_need_min_days():
     "statuses,level",
     [
         (["none"] * 5, "green"),
-        (["heatwave", "none", "none"], "green"),
+        (["heatwave", "none", "none"], "yellow"),
+        (["none", "unknown"], "green"),
         (["heatwave", "heatwave", "none"], "yellow"),
         (["heatwave"] * 4, "orange"),
         (["severe_heatwave"] * 2, "orange"),
@@ -98,6 +99,13 @@ def test_spells_need_min_days():
 )
 def test_alert_level(statuses, level):
     assert alert_level(_days(statuses))["level"] == level
+
+
+def test_day_levels_take_the_run_colour():
+    from wavewarn.heatwave.imd_heatwave import day_alert_levels
+    lv = day_alert_levels(_days(["none", "heatwave", "heatwave", "heatwave", "heatwave", "unknown"]))
+    assert [x["level"] for x in lv] == ["green", "orange", "orange", "orange", "orange", "unknown"]
+    assert lv[1]["action"] == "Be prepared"
 
 
 # --- climatology ----------------------------------------------------------------
@@ -232,6 +240,7 @@ def test_route_india_two_day_heatwave(client, monkeypatch):
     assert js["primary_span"]["category"] == "severe_heatwave"
     assert js["heatwave"]["status"] == "upcoming"
     assert js["heatwave"]["alert"]["level"] == "yellow"
+    assert [d["alert"]["level"] for d in days] == ["green", "yellow", "yellow", "green", "green"]
     assert "heat_stress_candidate" in days[0]
     assert "heat_stress" in js
 
