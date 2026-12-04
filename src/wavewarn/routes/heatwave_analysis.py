@@ -38,6 +38,7 @@ from ..heatwave.heatwave_evidence import (
     build_heatwave_evidence,
 )
 from ..heatwave import climatology
+from ..heatwave.region_type import detect_region_type, RegionResult
 from ..heatwave.imd_heatwave import (
     IMD_MIN_DAYS,
     PERCENTILE_MIN_DAYS,
@@ -1505,10 +1506,19 @@ def heatwave_analysis_daily(
         country_code
         and country_code.strip().upper() == "IN"
     )
-    region = normalize_region(region_type)
-    region_assumed = region_type is None or (
-        region_type.strip().lower() != region
-    )
+    user_region = (region_type or "").strip().lower()
+    if user_region and normalize_region(user_region) == user_region:
+        region_info = RegionResult(user_region, "user", None, None)
+    elif is_india:
+        region_info = detect_region_type(
+            latitude,
+            longitude,
+            weather.get("elevation"),
+        )
+    else:
+        region_info = RegionResult("plains", "default", None, None)
+    region = region_info.region_type
+    region_assumed = region_info.source == "default"
 
     try:
         normals = climatology.get_normals(
@@ -1975,6 +1985,9 @@ def heatwave_analysis_daily(
             "region_type": region if is_india else None,
             "region_type_assumed": (
                 region_assumed if is_india else None
+            ),
+            "region": (
+                region_info.to_dict() if is_india else None
             ),
             "normals": (
                 {
