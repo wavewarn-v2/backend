@@ -2,7 +2,8 @@
 from typing import List, Dict, Any
 from collections import defaultdict
 
-_ORDER = {"unknown": 0, "safe": 1, "caution": 2, "risk": 3, "extreme": 4}
+from .risk_unified import COMMON_ORDER, normalize_tier
+
 
 def group_by_day(timeline: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
     by_day: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -13,13 +14,19 @@ def group_by_day(timeline: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any
             by_day[day].append(row)
     return dict(by_day)
 
+
 def reduce_day(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not rows:
         return {"score_max": None, "tier_max": "unknown"}
-    # pick max combined score; break ties by worse tier
-    best = max(rows, key=lambda r: (_ORDER.get(r["combined"]["tier"], 0), r["combined"]["score"] or 0))
+    # pick max combined score; break ties by worse tier (shared 5-level scale)
+    best = max(
+        rows,
+        key=lambda r: (
+            COMMON_ORDER.get(normalize_tier(r["combined"]["tier"]), 0),
+            r["combined"]["score"] or 0,
+        ),
+    )
     return {
         "score_max": best["combined"]["score"],
-        "tier_max": best["combined"]["tier"]
+        "tier_max": best["combined"]["tier"],
     }
-

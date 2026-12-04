@@ -7,9 +7,11 @@ from wavewarn.heatwave.cap_client import (
 from wavewarn.heatwave.cap_parser import parse_cap_feed
 from wavewarn.heatwave.cap_registry import get_registered_feeds
 
+pytestmark = pytest.mark.integration  # hits live services
+
 
 def test_registered_cap_feeds_can_be_checked():
-    feeds = get_registered_feeds()
+    feeds = get_registered_feeds("IN")
 
     assert feeds
     assert any(feed.feed_url for feed in feeds)

@@ -7,57 +7,54 @@ Paths:
 - /risk/model/live
 - /risk/model/timeline
 - /risk/model/forecast
+
+All heat risk here comes from the single heat engine (heatwave_math, via
+heatwave/heat_score.py). Weather comes from the provider layer, so the
+OpenWeather fallback works here too.
 """
 
 from fastapi import APIRouter, Query, HTTPException
 from typing import List, Dict, Any
-import httpx
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from ..models import RiskPoint, RiskTimeline
-import time
 
+from ..heatwave.heat_score import hourly_heat_assessment
+from ..heatwave.heatwave_math import TIER_ORDER
 from ..utils.openmeteo_air_client import fetch_air_quality
 from ..utils.forecast_utils import group_hourly_to_daily, daily_mean, daily_max, decay_extrapolate
-from ..utils.openmeteo_weather_client import fetch_weather_hourly
+from ..utils.weather_provider import get_weather_hourly
+from ..utils.openmeteo_time import current_hour_index
 from ..utils.aqi import aqi_pm25, aqi_o3, aqi_overall, aqi_tier
+from ..utils.data_status import FORECAST, EXTRAPOLATED
 
-
-# Simple in-memory cache
-_weather_cache = {}
-
-# Cache lifetime (15 minutes)
-CACHE_TTL = 900
 
 router = APIRouter(prefix="/risk/model", tags=["risk-model"])
 
 
-def score_hourly(temp_c: float | None, rh: float | None) -> int:
-    if temp_c is None or rh is None:
-        return 0
-
-    s = (float(temp_c) * 2.0) + (float(rh) * 0.3) - 20
-    s = 0 if s < 0 else (100 if s > 100 else s)
-    return int(round(s))
+def _at(values, idx, default=None):
+    """values[idx] if it exists and is not None, else default."""
+    if values and 0 <= idx < len(values) and values[idx] is not None:
+        return values[idx]
+    return default
 
 
-def tier_from_score(score: int) -> str:
-    if score >= 80:
-        return "extreme"
-    if score >= 60:
-        return "high"
-    if score >= 40:
-        return "moderate"
-    if score >= 20:
-        return "caution"
-    return "safe"
+def fetch_weather(lat: float, lon: float, days: int) -> dict:
+    """Hourly weather via the provider layer (caching lives in the provider clients)."""
+    return get_weather_hourly(lat, lon, days=max(1, min(10, days)))
 
 
-def drivers_from_score(score: int) -> Dict[str, float]:
-    return {
-        "heat_index": round(score * 0.60, 2),
-        "humidity_load": round(score * 0.30, 2),
-        "clear_sky_risk": round(score * 0.10, 2),
-    }
+def drivers_from_assessment(a: Dict[str, Any]) -> Dict[str, float]:
+    """
+    REAL drivers: the measured heat indicators behind the tier.
+
+    (The old code returned fixed fractions of the score - 60% / 30% / 10% -
+    which were invented, not measured.)
+    """
+    out: Dict[str, float] = {}
+    for key in ("heat_index_c", "wbgt_proxy_c", "apparent_temperature_c"):
+        if a.get(key) is not None:
+            out[key] = round(float(a[key]), 1)
+    return out
 
 
 def hourly_insight(tier: str, temp, rh, wind, radiation) -> str:
@@ -76,6 +73,9 @@ def hourly_insight(tier: str, temp, rh, wind, radiation) -> str:
     if tier == "caution":
         return "Mild heat caution • Use shade."
 
+    if tier == "unknown":
+        return "Heat data unavailable for this hour."
+
     return "Safe conditions • Normal activity okay."
 
 
@@ -91,7 +91,7 @@ def daily_insight(heat_tier: str, aq_tier_value: str | None, peak_hour) -> str:
     aq_text = {
         "good": "good AQI",
         "moderate": "moderate AQI",
-        "unhealthy_sensitive": "sensitive AQI",
+        "unhealthy_for_sensitive": "sensitive AQI",
         "unhealthy": "poor AQI",
         "very_unhealthy": "very poor AQI",
         "hazardous": "hazardous AQI",
@@ -145,13 +145,14 @@ def get_daily_air_quality(lat: float, lon: float, days: int) -> Dict[str, Dict[s
                 "o3_ppb": o,
                 "source": "Open-Meteo AQ",
                 "confidence": "high",
+                "data_status": FORECAST,
                 "components": {"pm25": a_pm25, "o3": a_o3},
             }
 
         if extend_days == 0 or not days_sorted:
             return out
 
-        wx = fetch_weather_hourly(lat, lon, days=min(10, days))
+        wx = fetch_weather(lat, lon, days=min(10, days))
         wh = wx.get("hourly", {})
 
         wt = wh.get("time", [])
@@ -210,6 +211,7 @@ def get_daily_air_quality(lat: float, lon: float, days: int) -> Dict[str, Dict[s
                 "o3_ppb": o3_est,
                 "source": "Extrapolated (AQ decay + met adj)",
                 "confidence": "low",
+                "data_status": EXTRAPOLATED,
                 "components": {"pm25": a_pm25, "o3": a_o3},
             }
 
@@ -219,91 +221,40 @@ def get_daily_air_quality(lat: float, lon: float, days: int) -> Dict[str, Dict[s
         return {}
 
 
-def build_openmeteo_hourly_url(lat: float, lon: float, hours: int) -> str:
-    days = max(1, min(16, (hours + 23) // 24))
-
-    return (
-        f"https://api.open-meteo.com/v1/forecast"
-        f"?latitude={lat}&longitude={lon}"
-        f"&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,"
-        f"shortwave_radiation,cloud_cover"
-        f"&forecast_days={days}"
-        f"&timezone=auto"
-    )
-
-
-def fetch_openmeteo_hourly(lat: float, lon: float, hours: int) -> dict:
-    # Round coordinates to improve cache hits
-    key = (round(lat, 4), round(lon, 4), hours)
-
-    now = time.time()
-
-    # Return cached data if still valid
-    if key in _weather_cache:
-        cached_time, cached_data = _weather_cache[key]
-
-        if now - cached_time < CACHE_TTL:
-            return cached_data
-
-    url = build_openmeteo_hourly_url(lat, lon, hours)
-
-    try:
-        with httpx.Client(timeout=30.0) as c:
-            r = c.get(url, headers={"Accept": "application/json"})
-
-        r.raise_for_status()
-
-        data = r.json()
-
-        # Save to cache
-        _weather_cache[key] = (now, data)
-
-        return data
-
-    except httpx.HTTPStatusError as e:
-
-        # If Open-Meteo rate limits us,
-        # return old cached data if available.
-        if e.response.status_code == 429 and key in _weather_cache:
-            return _weather_cache[key][1]
-
-        raise
-
-
 @router.get("/live", response_model=dict)
 def model_live_risk(
     lat: float = Query(..., description="Latitude"),
     lon: float = Query(..., description="Longitude"),
 ):
     try:
-        js = fetch_openmeteo_hourly(lat, lon, hours=1)
+        js = fetch_weather(lat, lon, days=2)
         h = js.get("hourly", {})
 
-        temps = h.get("temperature_2m", [])
-        rhs = h.get("relative_humidity_2m", [])
-        winds = h.get("wind_speed_10m", [])
-        radiation = h.get("shortwave_radiation", [])
-        clouds = h.get("cloud_cover", [])
+        # Index 0 is MIDNIGHT local time, not now: use the current local hour.
+        idx = current_hour_index(js)
 
-        t_now = temps[0] if temps else None
-        rh_now = rhs[0] if rhs else None
-        wind_now = winds[0] if winds else 0
-        radiation_now = radiation[0] if radiation else 0
-        cloud_now = clouds[0] if clouds else 0
+        times = h.get("time", [])
+        t_now = _at(h.get("temperature_2m", []), idx)
+        rh_now = _at(h.get("relative_humidity_2m", []), idx)
+        wind_now = _at(h.get("wind_speed_10m", []), idx)
+        radiation_now = _at(h.get("shortwave_radiation", []), idx)
+        cloud_now = _at(h.get("cloud_cover", []), idx)
 
-        score = score_hourly(t_now, rh_now)
-        tier = tier_from_score(score)
-        drivers = drivers_from_score(score)
+        a = hourly_heat_assessment(t_now, rh_now, wind_now, radiation_now)
 
         return {
             "ok": True,
             "when": datetime.now(timezone.utc).isoformat(),
+            "weather_time_local": _at(times, idx),
+            "data_status": FORECAST,          # model value for the current hour, not a station reading
+            "provider": js.get("provider"),
+            "fallback_reason": js.get("fallback_reason"),
             "location": {
                 "lat": lat,
                 "lon": lon,
             },
-            "score": score,
-            "tier": tier,
+            "score": a["score"],
+            "tier": a["tier"],
             "weather": {
                 "temperature_c": t_now,
                 "humidity_percent": rh_now,
@@ -311,13 +262,13 @@ def model_live_risk(
                 "solar_radiation": radiation_now,
                 "cloud_cover_percent": cloud_now,
             },
-            "drivers": drivers,
+            "drivers": drivers_from_assessment(a),
         }
 
     except Exception as e:
         raise HTTPException(
             status_code=502,
-            detail=f"Open-Meteo fetch/compute failed: {e}",
+            detail=f"Weather fetch/compute failed: {e}",
         )
 
 
@@ -328,40 +279,39 @@ def model_risk_timeline(
     hours: int = Query(24, ge=1, le=72, description="How many hours ahead"),
 ):
     try:
-        js = fetch_openmeteo_hourly(lat, lon, hours=hours)
+        # +1 day because hourly data starts at local midnight
+        js = fetch_weather(lat, lon, days=(hours + 23) // 24 + 1)
         h = js.get("hourly", {})
 
+        times = h.get("time", [])
         temps = h.get("temperature_2m", [])
         rhs = h.get("relative_humidity_2m", [])
+        winds = h.get("wind_speed_10m", [])
+        solar = h.get("shortwave_radiation", [])
 
         points: List[RiskPoint] = []
 
-        now = datetime.now(timezone.utc).replace(
-            minute=0,
-            second=0,
-            microsecond=0,
-        )
+        start = current_hour_index(js)
 
-        total_points = min(
-            hours,
-            len(temps),
-            len(rhs) if rhs else hours,
-        )
+        available = min(len(temps), len(rhs) if rhs else len(temps)) - start
+        total_points = max(0, min(hours, available))
 
         for i in range(total_points):
-            hour_local = (now + timedelta(hours=i)).hour
+            j = start + i
 
-            temp_value = temps[i] if i < len(temps) else None
-            rh_value = rhs[i] if i < len(rhs) else None
+            ts = times[j] if j < len(times) else ""
+            hour_local = int(ts[11:13]) if len(ts) >= 13 else (start + i) % 24
 
-            s = score_hourly(temp_value, rh_value)
+            a = hourly_heat_assessment(
+                _at(temps, j), _at(rhs, j), _at(winds, j), _at(solar, j)
+            )
 
             points.append(
                 RiskPoint(
                     hour=hour_local,
-                    score=int(s),
-                    tier=tier_from_score(s),
-                    drivers=drivers_from_score(s),
+                    score=int(a["score"]),
+                    tier=a["tier"],
+                    drivers=drivers_from_assessment(a),
                 )
             )
 
@@ -377,7 +327,7 @@ def model_risk_timeline(
     except Exception as e:
         raise HTTPException(
             status_code=502,
-            detail=f"Open-Meteo fetch/compute failed: {e}",
+            detail=f"Weather fetch/compute failed: {e}",
         )
 
 
@@ -389,7 +339,7 @@ def model_10_day_forecast(
 ):
     try:
         hours = days * 24
-        js = fetch_openmeteo_hourly(lat, lon, hours=hours)
+        js = fetch_weather(lat, lon, days=days)
         daily_aq = get_daily_air_quality(lat, lon, days)
 
         h = js.get("hourly", {})
@@ -418,12 +368,11 @@ def model_10_day_forecast(
 
             temp = temps[i] if i < len(temps) else None
             rh = rhs[i] if i < len(rhs) else None
-            wind = winds[i] if i < len(winds) else 0
-            rad = radiation[i] if i < len(radiation) else 0
-            cloud = clouds[i] if i < len(clouds) else 0
+            wind = winds[i] if i < len(winds) else None
+            rad = radiation[i] if i < len(radiation) else None
+            cloud = clouds[i] if i < len(clouds) else None
 
-            risk_score = score_hourly(temp, rh)
-            risk_tier = tier_from_score(risk_score)
+            a = hourly_heat_assessment(temp, rh, wind, rad)
 
             hour_obj = {
                 "hour": hour_part,
@@ -435,10 +384,10 @@ def model_10_day_forecast(
                     "cloud_cover_percent": cloud,
                 },
                 "risk": {
-                    "score": risk_score,
-                    "tier": risk_tier,
-                    "drivers": drivers_from_score(risk_score),
-                    "insight": hourly_insight(risk_tier, temp, rh, wind, rad),
+                    "score": a["score"],
+                    "tier": a["tier"],
+                    "drivers": drivers_from_assessment(a),
+                    "insight": hourly_insight(a["tier"], temp, rh, wind, rad),
                 },
             }
 
@@ -485,7 +434,13 @@ def model_10_day_forecast(
                 if x["weather"]["humidity_percent"] is not None
             ]
 
-            daily_tier = tier_from_score(int(avg_score))
+            # The day's tier is its WORST hour (a dangerous afternoon must not be
+            # averaged away by a cool morning). The old code used the average.
+            known_tiers = [x["risk"]["tier"] for x in hourly if x["risk"]["tier"] in TIER_ORDER]
+            daily_tier = (
+                max(known_tiers, key=lambda t: TIER_ORDER[t]) if known_tiers else "unknown"
+            )
+
             aq_for_day = daily_aq.get(day_data["date"])
             aq_tier_value = aq_for_day.get("tier") if aq_for_day else None
 
@@ -505,6 +460,7 @@ def model_10_day_forecast(
                 ),
                 "air_quality": aq_for_day,
                 "insight": daily_insight(daily_tier, aq_tier_value, peak_hour),
+                "data_status": FORECAST,
             }
 
             final_days.append(day_data)
@@ -515,6 +471,8 @@ def model_10_day_forecast(
                 "lat": lat,
                 "lon": lon,
             },
+            "provider": js.get("provider"),
+            "fallback_reason": js.get("fallback_reason"),
             "days_requested": days,
             "days_returned": len(final_days),
             "days": final_days,

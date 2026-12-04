@@ -1,8 +1,11 @@
 
 import httpx
+import pytest
 
 from wavewarn.heatwave.cap_registry_loader import load_wmo_register
 
+
+pytestmark = pytest.mark.integration  # hits the live WMO register
 
 WMO_REGISTER_URL = "https://alertingauthority.wmo.int/"
 

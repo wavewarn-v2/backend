@@ -4,11 +4,25 @@ __pycache__/
 *.pyo
 *.pyd
 *.so
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
 
 # Virtual environments
 .venv/
 venv/
 ENV/
+
+# Secrets - NEVER commit these
+.env
+.env.*
+!env.example
+*service-account*.json
+*serviceAccount*.json
+*firebase*adminsdk*.json
 
 # Logs
 *.log
@@ -25,3 +39,7 @@ ENV/
 *.swp
 *.swo
 *~
+
+# Backups made by the installer
+_backup_steps_1_2/
+*.bak

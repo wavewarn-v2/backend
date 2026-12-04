@@ -41,9 +41,9 @@ def _round_or_none(
 def heat_hourly(
     lat: float = Query(...),
     lon: float = Query(...),
-    provider: str = Query(
-        "openmeteo",
-        description="openmeteo | openweather | auto",
+    provider: Optional[str] = Query(
+        None,
+        description="openmeteo | openweather | auto (default: server setting)",
     ),
     days: int = Query(
         10,
@@ -186,9 +186,9 @@ def heat_hourly(
 def heat_daily(
     lat: float = Query(...),
     lon: float = Query(...),
-    provider: str = Query(
-        "openmeteo",
-        description="openmeteo | openweather | auto",
+    provider: Optional[str] = Query(
+        None,
+        description="openmeteo | openweather | auto (default: server setting)",
     ),
     days: int = Query(
         10,

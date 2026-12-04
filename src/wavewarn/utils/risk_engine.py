@@ -2,6 +2,11 @@
 
 from typing import Any, Dict, List, Optional
 
+from ..heatwave.heatwave_math import (
+    TIER_ORDER,
+    heat_index_tier,
+    wbgt_proxy_tier,
+)
 from .heat_math import (
     heat_index_c,
     wbgt_shade_c,
@@ -9,14 +14,9 @@ from .heat_math import (
 )
 
 
-# Risk severity ordering used throughout WaveWarn.
-RISK_ORDER = {
-    "unknown": 0,
-    "safe": 1,
-    "caution": 2,
-    "risk": 3,
-    "extreme": 4,
-}
+# Single severity ordering shared with the heat engine:
+#   unknown < safe < caution < moderate < high < extreme
+RISK_ORDER = {"unknown": 0, **{tier: rank + 1 for tier, rank in TIER_ORDER.items()}}
 
 
 def _worse_risk(a: str, b: str) -> str:
@@ -67,22 +67,16 @@ def calculate_hourly_risk(
 
     reasons: List[str] = []
 
-    # Explain which heat indicators contributed to the result.
+    # Explain which heat indicators contributed, using the same tiers.
     if hi is not None:
-        if hi >= 41.0:
-            reasons.append("extreme_heat_index")
-        elif hi >= 33.0:
-            reasons.append("high_heat_index")
-        elif hi >= 27.0:
-            reasons.append("elevated_heat_index")
+        tier = heat_index_tier(hi)
+        if tier != "safe":
+            reasons.append(f"{tier}_heat_index")
 
     if wbgt is not None:
-        if wbgt >= 30.5:
-            reasons.append("extreme_wbgt")
-        elif wbgt >= 28.0:
-            reasons.append("high_wbgt")
-        elif wbgt >= 25.0:
-            reasons.append("elevated_wbgt")
+        tier = wbgt_proxy_tier(wbgt)
+        if tier != "safe":
+            reasons.append(f"{tier}_wbgt")
 
     return {
         "risk": risk,

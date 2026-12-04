@@ -47,6 +47,9 @@ from ..heatwave.heatwave_math import (
 from ..utils.openmeteo_weather_client import (
     fetch_weather_hourly,
 )
+from ..utils.openmeteo_time import local_today_iso
+from ..utils.settings import CFG  # noqa: F401
+from ..utils.weather_provider import get_weather_hourly
 
 
 router = APIRouter(
@@ -524,6 +527,7 @@ def _classify_heatwave(
     heatwave_spans: List[Dict[str, Any]],
     primary_span: Optional[Dict[str, Any]],
     minimum_days: int = MIN_HEATWAVE_DAYS,
+    today_date: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Classify the WaveWarn heat event state.
@@ -560,7 +564,7 @@ def _classify_heatwave(
     weather model only. Official CAP information remains a
     separate evidence signal.
     """
-    today = datetime.now().date().isoformat()
+    today = today_date or datetime.now().date().isoformat()
 
     candidate_runs = _find_candidate_runs(
         daily_metrics
@@ -1088,7 +1092,7 @@ def heatwave_analysis_daily(
         )
 
     try:
-        weather = fetch_weather_hourly(
+        weather = get_weather_hourly(
             latitude,
             longitude,
             days=days,
@@ -1495,6 +1499,7 @@ def heatwave_analysis_daily(
             heatwave_spans=heatwave_spans,
             primary_span=primary_span,
             minimum_days=MIN_HEATWAVE_DAYS,
+            today_date=local_today_iso(weather),
         )
     )
 
@@ -1750,6 +1755,14 @@ def heatwave_analysis_daily(
         "heatwave": (
             heatwave_classification
         ),
+
+        "data": {
+            "weather_provider": weather.get("provider"),
+            "fallback_reason": weather.get("fallback_reason"),
+            "hourly_hours": len(times),
+            "requested_days": days,
+            "data_status": "forecast",
+        },
 
         "daily": daily_metrics,
 

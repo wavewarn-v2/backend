@@ -13,32 +13,24 @@ def fetch_power_json(url: str):
     return r.json()
 
 def normalize_power(js):
-    """Convert NASA POWER JSON into clean daily rows."""
+    """
+    Convert NASA POWER JSON into clean daily rows.
+
+    NOTE: this used to attach a made-up risk_score/tier (temperature*2 + RH*0.3).
+    That second heat formula has been removed: POWER is a DATA source (used for
+    climatology), not a risk engine. Heat risk comes from heatwave_math only.
+    """
     params = js["properties"]["parameter"]
     dates = sorted(next(iter(params.values())).keys())
     rows = []
     for d in dates:
-        row = {
+        rows.append({
             "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}",
             "TMAX": params.get("T2M_MAX", {}).get(d),
             "TMIN": params.get("T2M_MIN", {}).get(d),
             "RH":   params.get("RH2M", {}).get(d),
             "WS":   params.get("WS2M", {}).get(d),
             "SW":   params.get("ALLSKY_SFC_SW_DWN", {}).get(d),
-            "SRC":  "POWER"
-        }
-        tmax, rh = row["TMAX"], row["RH"]
-        if tmax is not None and rh is not None:
-            score = min(100, max(0, (float(tmax)*2.0) + (float(rh)*0.3) - 20))
-            tier = ("low" if score < 40 else
-                    "moderate" if score < 60 else
-                    "high" if score < 80 else
-                    "extreme")
-            row["risk_score"] = round(score, 1)
-            row["tier"] = tier
-        else:
-            row["risk_score"] = None
-            row["tier"] = "unknown"
-        rows.append(row)
+            "SRC":  "POWER",
+        })
     return rows
-

@@ -25,10 +25,11 @@ def _get_api_key() -> str:
     return api
 
 
-def _iso_utc_from_unix(ts: int) -> str:
-    # OpenWeather returns UNIX seconds (UTC)
+def _iso_utc_from_unix(ts: int, offset_seconds: int = 0) -> str:
+    # OpenWeather returns UNIX seconds (UTC). offset_seconds shifts the value to
+    # the location's LOCAL time so it matches Open-Meteo's timezone=auto output.
     return datetime.fromtimestamp(
-        int(ts),
+        int(ts) + int(offset_seconds),
         tz=timezone.utc,
     ).strftime("%Y-%m-%dT%H:%M")
 
@@ -111,6 +112,7 @@ def normalize_to_openmeteo_shape(
     """
 
     hourly = onecall.get("hourly", []) or []
+    offset_seconds = int(onecall.get("timezone_offset", 0) or 0)
 
     out_time: List[str] = []
 
@@ -129,7 +131,7 @@ def normalize_to_openmeteo_shape(
 
         if dt is not None:
             out_time.append(
-                _iso_utc_from_unix(dt)
+                _iso_utc_from_unix(dt, offset_seconds)
             )
         else:
             out_time.append("")
@@ -137,7 +139,10 @@ def normalize_to_openmeteo_shape(
         # Direct OpenWeather mappings
         out_t2m.append(h.get("temp"))
         out_rh.append(h.get("humidity"))
-        out_ws.append(h.get("wind_speed"))
+        wind_ms = h.get("wind_speed")
+        out_ws.append(
+            None if wind_ms is None else round(float(wind_ms) * 3.6, 2)
+        )
 
         # OpenWeather apparent temperature
         out_apparent.append(
@@ -156,6 +161,7 @@ def normalize_to_openmeteo_shape(
         )
 
     return {
+        "utc_offset_seconds": offset_seconds,
         "hourly": {
             "time": out_time,
 

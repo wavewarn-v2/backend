@@ -4,10 +4,11 @@ pydantic==2.*
 httpx==0.27.*
 python-dotenv
 requests
-sqlalchemy>=2.0,<3.0
-psycopg2-binary
-pyjwt>=2.8,<3.0
-pytest
-pytest-mock
-httpx
 beautifulsoup4
+certifi
+# Add back when the database / auth work starts:
+#   sqlalchemy>=2.0,<3.0
+#   psycopg2-binary
+#   pyjwt>=2.8,<3.0
+# Only needed if utils/firebase_client.py is used:
+#   google-cloud-firestore
