@@ -7,8 +7,10 @@ normals, IMD thresholds, spells and colours) and reports whether WaveWarn
 would have flagged it. "Control" periods (winter, monsoon) should come out
 with no heatwave days, so they measure false alarms.
 
-Run from the backend's src folder (needs internet, about 10 s per new place
-for the normals, cached after that):
+Run from the backend's src folder (needs internet). Normals for each new
+place are cached after the first run; Open-Meteo's free limit allows about 4
+new places a minute, so the first run waits out the limit and can take
+5-10 minutes.
 
     python -m wavewarn.tools.backtest_heatwave
     python -m wavewarn.tools.backtest_heatwave --source era5
@@ -31,6 +33,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -101,14 +104,20 @@ def load_cases(path: str) -> List[Case]:
 def fetch_daily(case: Case, source: str, client: httpx.Client) -> Dict[str, Any]:
     use_forecast = source == "forecast" and case.start >= FORECAST_ARCHIVE_FROM
     url = FORECAST_ARCHIVE_URL if use_forecast else ERA5_URL
-    r = client.get(url, params={
+    params = {
         "latitude": case.lat,
         "longitude": case.lon,
         "start_date": case.start,
         "end_date": case.end,
         "daily": "temperature_2m_max,temperature_2m_min",
         "timezone": "auto",
-    })
+    }
+    for attempt in range(4):
+        r = client.get(url, params=params)
+        if r.status_code != 429:
+            break
+        print("  (Open-Meteo rate limit: waiting 65 s)", flush=True)
+        time.sleep(65)
     r.raise_for_status()
     js = r.json()
     js["_source"] = "forecast-archive" if use_forecast else "era5"
@@ -122,7 +131,9 @@ def judge(case: Case, js: Dict[str, Any]) -> Dict[str, Any]:
     lows = daily.get("temperature_2m_min") or []
 
     region = detect_region_type(case.lat, case.lon, js.get("elevation"))
-    normals = climatology.get_normals(case.lat, case.lon)
+    # Normals cost ~150 of Open-Meteo's 600 free calls a minute, so wait out
+    # the rate limit rather than judge without them.
+    normals = climatology.get_normals(case.lat, case.lon, max_wait_s=400)
 
     days = []
     for d, hi, lo in zip(dates, highs, lows):
@@ -148,6 +159,8 @@ def judge(case: Case, js: Dict[str, Any]) -> Dict[str, Any]:
     flagged = bool(spells) if case.kind == "event" else bool(hw_days)
     if case.kind == "event":
         verdict = "HIT" if spells else ("PARTIAL" if hw_days else "MISS")
+        if verdict == "MISS" and normals is None:
+            verdict = "NO NORMALS"  # could not judge, not a real miss
     else:
         verdict = "FALSE ALARM" if hw_days else "OK"
 
@@ -193,7 +206,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                   f"max={r.get('max_tmax_c', '-')}C dep={r.get('max_departure_c', '-')}C "
                   f"region={r.get('region', '-')} src={r.get('source', '-')}")
 
-    events = [r for r in rows if r["kind"] == "event" and "days" in r]
+    events = [r for r in rows if r["kind"] == "event" and "days" in r
+              and r["verdict"] != "NO NORMALS"]
+    no_normals = [r for r in rows if r.get("verdict") == "NO NORMALS"]
     controls = [r for r in rows if r["kind"] == "control" and "days" in r]
     hits = sum(r["verdict"] == "HIT" for r in events)
     partial = sum(r["verdict"] == "PARTIAL" for r in events)
@@ -202,6 +217,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"Heatwaves caught (2+ day spell): {hits}/{len(events)}"
           f"  (+{partial} with only single days)")
     print(f"False alarms in control periods: {false_alarms}/{len(controls)}")
+    if no_normals:
+        print(f"Skipped {len(no_normals)} event(s) whose normals did not load "
+              "(run again later: normals are cached once loaded).")
     errors = [r for r in rows if "days" not in r]
     if errors:
         print(f"Could not run {len(errors)} case(s): check your internet connection.")

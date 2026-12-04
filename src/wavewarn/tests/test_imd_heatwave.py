@@ -276,3 +276,20 @@ def test_route_outside_india_percentile(client, monkeypatch):
     assert js["model"]["rule"] == "percentile_p90"
     assert js["model"]["minimum_consecutive_days"] == 3
     assert js["heatwave_active"] is True
+
+
+def test_normals_rate_limit_cooldown(monkeypatch, tmp_path):
+    from wavewarn.heatwave import climatology as cl
+    monkeypatch.setenv("WAVEWARN_CACHE_DIR", str(tmp_path))
+    calls = []
+
+    def limited(*a, **k):
+        calls.append(1)
+        raise cl.RateLimited(61)
+
+    monkeypatch.setattr(cl, "fetch_archive_daily", limited)
+    monkeypatch.setattr(cl, "_mem", {})
+    monkeypatch.setattr(cl, "_failed", {})
+    assert cl.get_normals(10.0, 70.0) is None
+    assert cl.get_normals(10.0, 70.0) is None  # cooldown: no second call
+    assert len(calls) == 1

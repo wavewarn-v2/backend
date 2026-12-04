@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -168,6 +169,20 @@ def _from_json(js: dict) -> Optional[Normals]:
     )
 
 
+# Open-Meteo's free tier counts a 30-year, 2-variable request as roughly 150
+# "calls" against a limit of 600 a minute, 5,000 an hour and 10,000 a day, so
+# only about 4 new places a minute can be fetched. After a failure (usually
+# 429 Too Many Requests) the place is not retried for FAIL_COOLDOWN_S.
+FAIL_COOLDOWN_S = 120.0
+_failed: Dict[str, float] = {}
+
+
+class RateLimited(Exception):
+    def __init__(self, retry_after: float):
+        super().__init__(f"Open-Meteo rate limit, retry after {retry_after:.0f}s")
+        self.retry_after = retry_after
+
+
 def fetch_archive_daily(lat: float, lon: float, timeout: float = 60.0) -> dict:
     params = {
         "latitude": lat,
@@ -179,17 +194,39 @@ def fetch_archive_daily(lat: float, lon: float, timeout: float = 60.0) -> dict:
     }
     with httpx.Client(timeout=timeout) as c:
         r = c.get(ARCHIVE_URL, params=params, headers={"Accept": "application/json"})
+    if r.status_code == 429:
+        try:
+            wait = float(r.headers.get("Retry-After", "61"))
+        except ValueError:
+            wait = 61.0
+        raise RateLimited(wait)
     r.raise_for_status()
     return r.json()
 
 
-def get_normals(lat: float, lon: float) -> Optional[Normals]:
-    """Normals for the ~0.25 degree cell around (lat, lon), or None on failure."""
+def get_normals(
+    lat: float,
+    lon: float,
+    max_wait_s: float = 0.0,
+) -> Optional[Normals]:
+    """
+    Normals for the ~0.25 degree cell around (lat, lon), or None on failure.
+
+    max_wait_s: how long to wait out a rate limit and retry. The API keeps
+    the default 0 (never block a user request); batch scripts pass more.
+    """
     clat, clon = _cell(lat, lon)
     key = f"{clat:.2f}_{clon:.2f}"
     with _lock:
         if key in _mem:
             return _mem[key]
+        failed_at = _failed.get(key)
+    if (
+        failed_at is not None
+        and max_wait_s <= 0
+        and time.monotonic() - failed_at < FAIL_COOLDOWN_S
+    ):
+        return None
 
     path = _cache_dir() / f"{key}.json"
     try:
@@ -202,8 +239,25 @@ def get_normals(lat: float, lon: float) -> Optional[Normals]:
     except Exception:
         pass  # corrupt cache: refetch
 
+    js = None
+    waited = 0.0
+    while js is None:
+        try:
+            js = fetch_archive_daily(clat, clon)
+        except RateLimited as rl:
+            wait = min(rl.retry_after, 120.0)
+            if waited + wait > max_wait_s:
+                break
+            time.sleep(wait)
+            waited += wait
+        except Exception:
+            break
+    if js is None:
+        with _lock:
+            _failed[key] = time.monotonic()
+        return None
+
     try:
-        js = fetch_archive_daily(clat, clon)
         d = js.get("daily") or {}
         n = compute_normals(
             d.get("time") or [],

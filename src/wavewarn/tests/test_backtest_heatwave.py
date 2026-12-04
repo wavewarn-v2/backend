@@ -20,7 +20,7 @@ def _js(highs, elevation=216.0):
 
 
 def test_event_hit_and_control(monkeypatch):
-    monkeypatch.setattr(climatology, "get_normals", lambda *a: _Normals())
+    monkeypatch.setattr(climatology, "get_normals", lambda *a, **k: _Normals())
     case = bt.Case("Delhi", 28.58, 77.21, "2024-05-17", "2024-05-21")
     r = bt.judge(case, _js([41, 45, 46, 47.5, 42]))
     assert r["verdict"] == "HIT"
@@ -32,7 +32,7 @@ def test_event_hit_and_control(monkeypatch):
 
 
 def test_single_day_is_partial(monkeypatch):
-    monkeypatch.setattr(climatology, "get_normals", lambda *a: _Normals())
+    monkeypatch.setattr(climatology, "get_normals", lambda *a, **k: _Normals())
     case = bt.Case("Delhi", 28.58, 77.21, "2024-05-17", "2024-05-19")
     assert bt.judge(case, _js([41, 45, 41]))["verdict"] == "PARTIAL"
 
@@ -40,3 +40,9 @@ def test_single_day_is_partial(monkeypatch):
 def test_builtin_cases_valid():
     for c in bt.BUILTIN:
         assert c.start <= c.end and c.kind in ("event", "control")
+
+
+def test_missing_normals_is_not_a_miss(monkeypatch):
+    monkeypatch.setattr(climatology, "get_normals", lambda *a, **k: None)
+    case = bt.Case("Kolkata", 22.57, 88.36, "2024-05-17", "2024-05-19")
+    assert bt.judge(case, _js([41, 42, 43], elevation=9))["verdict"] == "NO NORMALS"
