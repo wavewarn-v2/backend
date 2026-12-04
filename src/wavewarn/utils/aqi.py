@@ -82,3 +82,116 @@ def aqi_tier(aqi: Optional[int]) -> str:
     if aqi <= 200: return "unhealthy"
     if aqi <= 300: return "very_unhealthy"
     return "hazardous"
+
+
+# ---------------------------------------------------------------------------
+# India: CPCB National Air Quality Index (NAQI)
+# ---------------------------------------------------------------------------
+# Sub-index breakpoints (CPCB, 2014). PM2.5 is a 24-hour average in ug/m3,
+# O3 an 8-hour average in ug/m3. WaveWarn uses daily means of hourly
+# forecasts, so values are an approximation of the official index.
+# The CPCB tables end the "Severe" band open-ended; WaveWarn closes it at the
+# values below and clamps above them to 500.
+
+STANDARD_US_EPA = "us_epa"
+STANDARD_NAQI = "naqi"
+STANDARDS = (STANDARD_US_EPA, STANDARD_NAQI)
+
+NAQI_STANDARD = "India CPCB National Air Quality Index (approximate)"
+
+_NAQI_PM25_BP = [
+    (0, 30, 0, 50),
+    (31, 60, 51, 100),
+    (61, 90, 101, 200),
+    (91, 120, 201, 300),
+    (121, 250, 301, 400),
+    (251, 380, 401, 500),
+]
+
+_NAQI_O3_BP = [
+    (0, 50, 0, 50),
+    (51, 100, 51, 100),
+    (101, 168, 101, 200),
+    (169, 208, 201, 300),
+    (209, 748, 301, 400),
+    (749, 1000, 401, 500),
+]
+
+
+def _interp_naqi(c: Optional[float], bp) -> Optional[int]:
+    """CPCB tables use whole numbers; values between rows round to the row."""
+    if c is None or not math.isfinite(c):
+        return None
+    c = max(0.0, float(c))
+    ci = round(c)
+    for lo, hi, a_lo, a_hi in bp:
+        if lo <= ci <= hi:
+            return round(a_lo + (a_hi - a_lo) * (ci - lo) / (hi - lo))
+    if ci > bp[-1][1]:
+        return bp[-1][3]
+    return None
+
+
+def naqi_pm25(ugm3: Optional[float]) -> Optional[int]:
+    return _interp_naqi(ugm3, _NAQI_PM25_BP)
+
+
+def naqi_o3(ugm3: Optional[float]) -> Optional[int]:
+    return _interp_naqi(ugm3, _NAQI_O3_BP)
+
+
+def naqi_category(aqi: Optional[int]) -> str:
+    if aqi is None:
+        return "unknown"
+    if aqi <= 50:
+        return "good"
+    if aqi <= 100:
+        return "satisfactory"
+    if aqi <= 200:
+        return "moderate"
+    if aqi <= 300:
+        return "poor"
+    if aqi <= 400:
+        return "very_poor"
+    return "severe"
+
+
+def compute_aqi(
+    pm25_ugm3: Optional[float],
+    o3_ppb: Optional[float],
+    standard: str = STANDARD_US_EPA,
+) -> dict:
+    """
+    AQI in the requested standard.
+
+    Always returns the US EPA tier as "tier" (the vocabulary the combined-risk
+    code understands) and the standard's own category as "category".
+    """
+    epa = aqi_overall(pm25_ugm3, o3_ppb)
+    epa_tier = aqi_tier(epa)
+    if standard == STANDARD_NAQI:
+        # Open-Meteo ozone arrives in ug/m3 and is halved to ppb upstream;
+        # double it back for NAQI, which uses ug/m3.
+        o3_ugm3 = None if o3_ppb is None else float(o3_ppb) * 2.0
+        a_pm = naqi_pm25(pm25_ugm3)
+        a_o3 = naqi_o3(o3_ugm3)
+        vals = [v for v in (a_pm, a_o3) if v is not None]
+        overall = max(vals) if vals else None
+        return {
+            "aqi": overall,
+            "category": naqi_category(overall),
+            "tier": epa_tier,
+            "standard": STANDARD_NAQI,
+            "standard_name": NAQI_STANDARD,
+            "components": {"pm25": a_pm, "o3": a_o3},
+            "o3_ugm3": o3_ugm3,
+        }
+    return {
+        "aqi": epa,
+        "category": epa_tier,
+        "tier": epa_tier,
+        "standard": STANDARD_US_EPA,
+        "standard_name": AQI_STANDARD,
+        "components": {"pm25": aqi_pm25(pm25_ugm3), "o3": aqi_o3(o3_ppb)},
+        "o3_ugm3": None if o3_ppb is None else float(o3_ppb) * 2.0,
+    }

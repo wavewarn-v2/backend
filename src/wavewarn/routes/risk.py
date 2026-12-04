@@ -24,7 +24,7 @@ from ..utils.openmeteo_air_client import fetch_air_quality
 from ..utils.forecast_utils import group_hourly_to_daily, daily_mean, daily_max, decay_extrapolate
 from ..utils.weather_provider import get_weather_hourly
 from ..utils.openmeteo_time import current_hour_index
-from ..utils.aqi import aqi_pm25, aqi_o3, aqi_overall, aqi_tier
+from ..utils.aqi import STANDARD_US_EPA, STANDARDS, compute_aqi
 from ..utils.data_status import FORECAST, EXTRAPOLATED
 
 
@@ -89,6 +89,10 @@ def daily_insight(heat_tier: str, aq_tier_value: str | None, peak_hour) -> str:
     }.get(heat_tier, "Heat risk")
 
     aq_text = {
+        "satisfactory": "satisfactory AQI",
+        "poor": "poor AQI",
+        "very_poor": "very poor AQI",
+        "severe": "severe AQI",
         "good": "good AQI",
         "moderate": "moderate AQI",
         "unhealthy_for_sensitive": "sensitive AQI",
@@ -108,7 +112,9 @@ def daily_insight(heat_tier: str, aq_tier_value: str | None, peak_hour) -> str:
     return f"{heat_text} • Peak around {peak_hour}:00"
 
 
-def get_daily_air_quality(lat: float, lon: float, days: int) -> Dict[str, Dict[str, Any]]:
+def get_daily_air_quality(
+    lat: float, lon: float, days: int, standard: str = STANDARD_US_EPA
+) -> Dict[str, Dict[str, Any]]:
     try:
         aq_days = min(days, 5)
         extend_days = max(0, min(5, days - aq_days))
@@ -134,19 +140,21 @@ def get_daily_air_quality(lat: float, lon: float, days: int) -> Dict[str, Dict[s
             p = pm25_daily.get(d)
             o = o3_daily.get(d)
 
-            a_pm25 = aqi_pm25(p)
-            a_o3 = aqi_o3(o)
-            a_all = aqi_overall(p, o)
+            a = compute_aqi(p, o, standard)
 
             out[d] = {
-                "aqi": a_all,
-                "tier": aqi_tier(a_all),
+                "aqi": a["aqi"],
+                "tier": a["tier"],
+                "category": a["category"],
+                "standard": a["standard"],
+                "standard_name": a["standard_name"],
                 "pm25_ugm3": p,
                 "o3_ppb": o,
+                "o3_ugm3": a["o3_ugm3"],
                 "source": "Open-Meteo AQ",
                 "confidence": "high",
                 "data_status": FORECAST,
-                "components": {"pm25": a_pm25, "o3": a_o3},
+                "components": a["components"],
             }
 
         if extend_days == 0 or not days_sorted:
@@ -200,19 +208,21 @@ def get_daily_air_quality(lat: float, lon: float, days: int) -> Dict[str, Dict[s
             pm_est = None if base_pm is None else max(0.0, base_pm * (1.0 + temp_adj + wind_adj_pm))
             o3_est = None if base_o3 is None else max(0.0, base_o3 * (1.0 + temp_adj + wind_adj_o3))
 
-            a_pm25 = aqi_pm25(pm_est)
-            a_o3 = aqi_o3(o3_est)
-            a_all = aqi_overall(pm_est, o3_est)
+            a = compute_aqi(pm_est, o3_est, standard)
 
             out[d] = {
-                "aqi": a_all,
-                "tier": aqi_tier(a_all),
+                "aqi": a["aqi"],
+                "tier": a["tier"],
+                "category": a["category"],
+                "standard": a["standard"],
+                "standard_name": a["standard_name"],
                 "pm25_ugm3": pm_est,
                 "o3_ppb": o3_est,
+                "o3_ugm3": a["o3_ugm3"],
                 "source": "Extrapolated (AQ decay + met adj)",
                 "confidence": "low",
                 "data_status": EXTRAPOLATED,
-                "components": {"pm25": a_pm25, "o3": a_o3},
+                "components": a["components"],
             }
 
         return out
@@ -336,11 +346,20 @@ def model_10_day_forecast(
     lat: float = Query(..., description="Latitude"),
     lon: float = Query(..., description="Longitude"),
     days: int = Query(10, ge=1, le=10, description="Forecast days"),
+    aqi_standard: str = Query(
+        STANDARD_US_EPA,
+        description="AQI scale: us_epa (default) or naqi (India CPCB).",
+    ),
 ):
+    if aqi_standard not in STANDARDS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"aqi_standard must be one of {', '.join(STANDARDS)}",
+        )
     try:
         hours = days * 24
         js = fetch_weather(lat, lon, days=days)
-        daily_aq = get_daily_air_quality(lat, lon, days)
+        daily_aq = get_daily_air_quality(lat, lon, days, aqi_standard)
 
         h = js.get("hourly", {})
 
@@ -442,7 +461,7 @@ def model_10_day_forecast(
             )
 
             aq_for_day = daily_aq.get(day_data["date"])
-            aq_tier_value = aq_for_day.get("tier") if aq_for_day else None
+            aq_tier_value = (aq_for_day.get("category") or aq_for_day.get("tier")) if aq_for_day else None
 
             day_data["daily"] = {
                 "max_score": max_score,

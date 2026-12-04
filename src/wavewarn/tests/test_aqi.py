@@ -33,3 +33,42 @@ def test_tiers():
     assert aqi_tier(50) == "good"
     assert aqi_tier(120) == "unhealthy_for_sensitive"
     assert aqi_tier(400) == "hazardous"
+
+
+# --- India CPCB NAQI -----------------------------------------------------------
+
+from wavewarn.utils.aqi import compute_aqi, naqi_category, naqi_o3, naqi_pm25
+
+
+def test_naqi_pm25_breakpoints():
+    assert naqi_pm25(0) == 0
+    assert naqi_pm25(30) == 50
+    assert naqi_pm25(60) == 100
+    assert naqi_pm25(90) == 200
+    assert naqi_pm25(120) == 300
+    assert naqi_pm25(250) == 400
+    assert naqi_pm25(900) == 500
+    assert naqi_pm25(None) is None
+
+
+def test_naqi_o3_breakpoints():
+    assert naqi_o3(50) == 50
+    assert naqi_o3(100) == 100
+    assert naqi_o3(168) == 200
+    assert naqi_o3(208) == 300
+
+
+def test_naqi_categories():
+    assert [naqi_category(a) for a in (40, 90, 150, 250, 350, 450, None)] == [
+        "good", "satisfactory", "moderate", "poor", "very_poor", "severe", "unknown"]
+
+
+def test_compute_aqi_standards():
+    # PM2.5 45 ug/m3: EPA "unhealthy_for_sensitive" (124) vs NAQI "satisfactory" (75)
+    epa = compute_aqi(45.0, 20.0, "us_epa")
+    naqi = compute_aqi(45.0, 20.0, "naqi")
+    assert epa["aqi"] == 124 and epa["category"] == "unhealthy_for_sensitive"
+    assert naqi["aqi"] == 75 and naqi["category"] == "satisfactory"
+    # combined-risk code still gets the EPA tier
+    assert naqi["tier"] == "unhealthy_for_sensitive"
+    assert naqi["o3_ugm3"] == 40.0
