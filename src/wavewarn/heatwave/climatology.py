@@ -1,0 +1,227 @@
+# src/wavewarn/heatwave/climatology.py
+"""
+Local climate normals for heatwave rules.
+
+Normals are the 1981-2010 mean daily maximum and minimum temperature for each
+day of the year at a point, from the Open-Meteo historical archive (ERA5
+reanalysis, ~25 km). Each day-of-year value is smoothed over a +/-7 day window.
+We also keep the 90th percentile of daily maximum in the same window for the
+percentile rule used outside India.
+
+Caveat: reanalysis normals can differ from IMD station normals by about
+1-2 C, which matters against a 4.5 C threshold. Results must be backtested
+against heatwaves IMD actually declared.
+
+Normals change slowly, so they are fetched once per ~0.25 degree cell and
+cached on disk (and in memory). A failed fetch returns None; callers must
+then fall back and say so. It never raises.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+import httpx
+
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+BASE_START = "1981-01-01"
+BASE_END = "2010-12-31"
+BASE_PERIOD = "1981-2010"
+WINDOW_DAYS = 7
+CELL_DEG = 0.25
+CACHE_VERSION = 1
+
+_mem: Dict[str, "Normals"] = {}
+_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class DayNormal:
+    tmax_mean_c: float
+    tmin_mean_c: float
+    tmax_p90_c: float
+    samples: int
+
+
+@dataclass(frozen=True)
+class Normals:
+    latitude: float
+    longitude: float
+    source: str
+    base_period: str
+    by_doy: Dict[int, DayNormal]  # 1..365 (29 Feb folded into 28 Feb)
+
+    def for_date(self, iso_date: str) -> Optional[DayNormal]:
+        try:
+            d = date.fromisoformat(iso_date[:10])
+        except ValueError:
+            return None
+        return self.by_doy.get(_doy(d))
+
+
+def _doy(d: date) -> int:
+    """Day of year on a 365-day calendar (29 Feb counts as 28 Feb)."""
+    n = d.timetuple().tm_yday
+    is_leap = d.year % 4 == 0 and (d.year % 100 != 0 or d.year % 400 == 0)
+    if is_leap and n >= 60:
+        n -= 1
+    return n
+
+
+def _percentile(values: List[float], p: float) -> float:
+    s = sorted(values)
+    if len(s) == 1:
+        return s[0]
+    k = (len(s) - 1) * p
+    lo = int(k)
+    hi = min(lo + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (k - lo)
+
+
+def compute_normals(
+    dates: Sequence[str],
+    tmax: Sequence[Optional[float]],
+    tmin: Sequence[Optional[float]],
+    *,
+    latitude: float,
+    longitude: float,
+    source: str = "open-meteo-archive-era5",
+    window_days: int = WINDOW_DAYS,
+) -> Optional[Normals]:
+    """Smoothed day-of-year normals from a daily series. None if too little data."""
+    max_by_doy: Dict[int, List[float]] = {i: [] for i in range(1, 366)}
+    min_by_doy: Dict[int, List[float]] = {i: [] for i in range(1, 366)}
+    for ds, hi, lo in zip(dates, tmax, tmin):
+        try:
+            n = _doy(date.fromisoformat(str(ds)[:10]))
+        except ValueError:
+            continue
+        if hi is not None:
+            max_by_doy[n].append(float(hi))
+        if lo is not None:
+            min_by_doy[n].append(float(lo))
+
+    by_doy: Dict[int, DayNormal] = {}
+    for n in range(1, 366):
+        win_max: List[float] = []
+        win_min: List[float] = []
+        for off in range(-window_days, window_days + 1):
+            k = (n - 1 + off) % 365 + 1
+            win_max.extend(max_by_doy[k])
+            win_min.extend(min_by_doy[k])
+        if len(win_max) < 30 or len(win_min) < 30:
+            continue
+        by_doy[n] = DayNormal(
+            tmax_mean_c=round(sum(win_max) / len(win_max), 2),
+            tmin_mean_c=round(sum(win_min) / len(win_min), 2),
+            tmax_p90_c=round(_percentile(win_max, 0.9), 2),
+            samples=len(win_max),
+        )
+    if len(by_doy) < 300:
+        return None
+    return Normals(latitude, longitude, source, BASE_PERIOD, by_doy)
+
+
+def _cell(lat: float, lon: float) -> tuple[float, float]:
+    return (
+        round(round(lat / CELL_DEG) * CELL_DEG, 2),
+        round(round(lon / CELL_DEG) * CELL_DEG, 2),
+    )
+
+
+def _cache_dir() -> Path:
+    root = os.getenv("WAVEWARN_CACHE_DIR") or str(Path.home() / ".wavewarn_cache")
+    return Path(root) / "normals"
+
+
+def _to_json(n: Normals) -> dict:
+    return {
+        "version": CACHE_VERSION,
+        "latitude": n.latitude,
+        "longitude": n.longitude,
+        "source": n.source,
+        "base_period": n.base_period,
+        "by_doy": {
+            str(k): [v.tmax_mean_c, v.tmin_mean_c, v.tmax_p90_c, v.samples]
+            for k, v in n.by_doy.items()
+        },
+    }
+
+
+def _from_json(js: dict) -> Optional[Normals]:
+    if js.get("version") != CACHE_VERSION:
+        return None
+    return Normals(
+        latitude=js["latitude"],
+        longitude=js["longitude"],
+        source=js["source"],
+        base_period=js["base_period"],
+        by_doy={
+            int(k): DayNormal(v[0], v[1], v[2], int(v[3]))
+            for k, v in js["by_doy"].items()
+        },
+    )
+
+
+def fetch_archive_daily(lat: float, lon: float, timeout: float = 60.0) -> dict:
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "start_date": BASE_START,
+        "end_date": BASE_END,
+        "daily": "temperature_2m_max,temperature_2m_min",
+        "timezone": "auto",  # required for daily data
+    }
+    with httpx.Client(timeout=timeout) as c:
+        r = c.get(ARCHIVE_URL, params=params, headers={"Accept": "application/json"})
+    r.raise_for_status()
+    return r.json()
+
+
+def get_normals(lat: float, lon: float) -> Optional[Normals]:
+    """Normals for the ~0.25 degree cell around (lat, lon), or None on failure."""
+    clat, clon = _cell(lat, lon)
+    key = f"{clat:.2f}_{clon:.2f}"
+    with _lock:
+        if key in _mem:
+            return _mem[key]
+
+    path = _cache_dir() / f"{key}.json"
+    try:
+        if path.exists():
+            n = _from_json(json.loads(path.read_text(encoding="utf-8")))
+            if n is not None:
+                with _lock:
+                    _mem[key] = n
+                return n
+    except Exception:
+        pass  # corrupt cache: refetch
+
+    try:
+        js = fetch_archive_daily(clat, clon)
+        d = js.get("daily") or {}
+        n = compute_normals(
+            d.get("time") or [],
+            d.get("temperature_2m_max") or [],
+            d.get("temperature_2m_min") or [],
+            latitude=clat,
+            longitude=clon,
+        )
+    except Exception:
+        return None
+    if n is None:
+        return None
+
+    with _lock:
+        _mem[key] = n
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(_to_json(n)), encoding="utf-8")
+    except Exception:
+        pass  # memory cache still works
+    return n

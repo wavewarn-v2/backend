@@ -37,6 +37,19 @@ from ..heatwave.cap_official import (
 from ..heatwave.heatwave_evidence import (
     build_heatwave_evidence,
 )
+from ..heatwave import climatology
+from ..heatwave.imd_heatwave import (
+    IMD_MIN_DAYS,
+    PERCENTILE_MIN_DAYS,
+    RULE_IMD,
+    RULE_IMD_ABSOLUTE_ONLY,
+    RULE_PERCENTILE,
+    alert_level,
+    classify_day_imd,
+    classify_day_percentile,
+    find_spells,
+    normalize_region,
+)
 from ..heatwave.heatwave_math import (
     TIER_ORDER,
     calculate_hourly_heat_metrics,
@@ -60,7 +73,10 @@ router = APIRouter(
 
 NIGHT_START_HOUR = 20
 NIGHT_END_HOUR = 6
+# Old heat-stress persistence rule; still used as the fallback outside India
+# when climate normals are unavailable.
 MIN_HEATWAVE_DAYS = 3
+RULE_HEAT_STRESS_FALLBACK = "heat_stress_fallback"
 
 
 # ---------------------------------------------------------------------------
@@ -1064,6 +1080,13 @@ def heatwave_analysis_daily(
         ge=1,
         le=10,
     ),
+    region_type: Optional[str] = Query(
+        default=None,
+        description=(
+            "IMD region type for India: plains (default, assumed), "
+            "coastal or hilly."
+        ),
+    ),
 ) -> Dict[str, Any]:
     """
     Return WaveWarn's heatwave assessment plus official CAP evidence.
@@ -1465,20 +1488,136 @@ def heatwave_analysis_daily(
                 "nighttime_recovery_tier": (
                     recovery_tier
                 ),
-                "heatwave_candidate": (
+                # Old rule (heat index/WBGT + hot night). Kept as a
+                # heat-stress signal; it no longer defines a heatwave.
+                "heat_stress_candidate": (
                     candidate
                 ),
                 "peak_hour": peak_hour,
             }
         )
 
+    # ------------------------------------------------------------
+    # Meteorological heatwave rule (separate from heat stress)
+    # ------------------------------------------------------------
+    is_india = bool(
+        country_code
+        and country_code.strip().upper() == "IN"
+    )
+    region = normalize_region(region_type)
+    region_assumed = region_type is None or (
+        region_type.strip().lower() != region
+    )
+
+    try:
+        normals = climatology.get_normals(
+            latitude,
+            longitude,
+        )
+    except Exception:
+        normals = None
+
+    if is_india:
+        rule = (
+            RULE_IMD
+            if normals is not None
+            else RULE_IMD_ABSOLUTE_ONLY
+        )
+        min_days = IMD_MIN_DAYS
+    elif normals is not None:
+        rule = RULE_PERCENTILE
+        min_days = PERCENTILE_MIN_DAYS
+    else:
+        rule = RULE_HEAT_STRESS_FALLBACK
+        min_days = MIN_HEATWAVE_DAYS
+
+    for day in daily_metrics:
+        normal = (
+            normals.for_date(day["date"])
+            if normals is not None
+            else None
+        )
+        if rule in (RULE_IMD, RULE_IMD_ABSOLUTE_ONLY):
+            hw = classify_day_imd(
+                day["max_temperature_c"],
+                normal.tmax_mean_c if normal else None,
+                region_type=region,
+                tmin=day["min_temperature_c"],
+                normal_min=(
+                    normal.tmin_mean_c if normal else None
+                ),
+            ).to_dict()
+        elif rule == RULE_PERCENTILE:
+            hw = classify_day_percentile(
+                day["max_temperature_c"],
+                normal.tmax_mean_c if normal else None,
+                normal.tmax_p90_c if normal else None,
+            ).to_dict()
+        else:
+            hw = {
+                "status": (
+                    "heatwave"
+                    if day["heat_stress_candidate"]
+                    else "none"
+                ),
+                "basis": (
+                    "heat_stress"
+                    if day["heat_stress_candidate"]
+                    else None
+                ),
+                "eligible": bool(
+                    day["heat_stress_candidate"]
+                ),
+                "normal_max_c": None,
+                "departure_c": None,
+                "threshold_c": None,
+                "warm_night": None,
+                "normal_min_c": None,
+                "min_departure_c": None,
+            }
+        day["heatwave"] = hw
+        day["heatwave_candidate"] = hw["status"] in (
+            "heatwave",
+            "severe_heatwave",
+        )
+
     heatwave_spans = (
         _find_heatwave_spells(
             daily_metrics,
-            minimum_days=(
-                MIN_HEATWAVE_DAYS
-            ),
+            minimum_days=min_days,
         )
+    )
+
+    # Add the meteorological category to each span. "severity" stays the
+    # peak heat-stress tier for older clients.
+    _category_by_start = {
+        sp["start_date"]: sp
+        for sp in find_spells(
+            daily_metrics,
+            min_days,
+        )
+    }
+    for span in heatwave_spans:
+        extra = _category_by_start.get(
+            span["start_date"],
+            {},
+        )
+        span["category"] = extra.get(
+            "category",
+            "heatwave",
+        )
+        span["severe_days"] = extra.get(
+            "severe_days",
+            0,
+        )
+        span["max_departure_c"] = extra.get(
+            "max_departure_c"
+        )
+
+    window_alert = (
+        alert_level(daily_metrics)
+        if rule != RULE_HEAT_STRESS_FALLBACK
+        else None
     )
 
     primary_span = _primary_span(
@@ -1498,9 +1637,38 @@ def heatwave_analysis_daily(
             daily_metrics=daily_metrics,
             heatwave_spans=heatwave_spans,
             primary_span=primary_span,
-            minimum_days=MIN_HEATWAVE_DAYS,
+            minimum_days=min_days,
             today_date=local_today_iso(weather),
         )
+    )
+
+    if primary_span is not None:
+        heatwave_classification["category"] = (
+            primary_span.get("category")
+        )
+    else:
+        heatwave_classification["category"] = None
+    heatwave_classification["rule"] = rule
+    heatwave_classification["alert"] = window_alert
+    heatwave_classification["warm_nights"] = [
+        {
+            "date": d["date"],
+            "type": d["heatwave"]["warm_night"],
+        }
+        for d in daily_metrics
+        if d["heatwave"].get("warm_night")
+    ]
+
+    _peak_stress_day = max(
+        daily_metrics,
+        key=lambda d: (
+            TIER_ORDER.get(
+                d["daytime_peak_tier"],
+                0,
+            ),
+            d["max_heat_index_c"] or -999.0,
+        ),
+        default=None,
     )
 
     # ------------------------------------------------------------
@@ -1756,6 +1924,26 @@ def heatwave_analysis_daily(
             heatwave_classification
         ),
 
+        # Body heat stress (heat index / WBGT proxy). This is NOT the
+        # heatwave definition; it says how hard the heat is on the body.
+        "heat_stress": {
+            "peak_tier": (
+                _peak_stress_day["daytime_peak_tier"]
+                if _peak_stress_day
+                else "unknown"
+            ),
+            "peak_date": (
+                _peak_stress_day["date"]
+                if _peak_stress_day
+                else None
+            ),
+            "peak_heat_index_c": (
+                _peak_stress_day["max_heat_index_c"]
+                if _peak_stress_day
+                else None
+            ),
+        },
+
         "data": {
             "weather_provider": weather.get("provider"),
             "fallback_reason": weather.get("fallback_reason"),
@@ -1773,32 +1961,68 @@ def heatwave_analysis_daily(
         ),
 
         "model": {
-            "name": (
-                "WaveWarn heatwave model"
+            "name": "WaveWarn heatwave model",
+            "version": "heatwave-v2",
+            "rule": rule,
+            "minimum_consecutive_days": min_days,
+            "region_type": region if is_india else None,
+            "region_type_assumed": (
+                region_assumed if is_india else None
             ),
-            "version": (
-                "heatwave-v1"
+            "normals": (
+                {
+                    "source": normals.source,
+                    "base_period": normals.base_period,
+                    "grid_cell": [
+                        normals.latitude,
+                        normals.longitude,
+                    ],
+                    "data_status": "modelled",
+                }
+                if normals is not None
+                else {
+                    "source": None,
+                    "data_status": "missing",
+                }
             ),
-            "minimum_consecutive_days": (
-                MIN_HEATWAVE_DAYS
-            ),
+            "rules": {
+                RULE_IMD: (
+                    "IMD-style: once Tmax reaches 40 C (plains), "
+                    "37 C (coastal) or 30 C (hilly), 4.5-6.4 C above "
+                    "the local normal is a heatwave and more than "
+                    "6.4 C above is severe. On the plains, Tmax of "
+                    "45 C or more is a heatwave and 47 C or more is "
+                    "severe whatever the normal. A spell needs 2 "
+                    "consecutive days."
+                ),
+                RULE_IMD_ABSOLUTE_ONLY: (
+                    "Normals unavailable: only the plains absolute "
+                    "path (45 C / 47 C) can be applied."
+                ),
+                RULE_PERCENTILE: (
+                    "Outside India until official national rules are "
+                    "added: Tmax at or above the local 90th "
+                    "percentile for the time of year on 3+ "
+                    "consecutive days."
+                ),
+                RULE_HEAT_STRESS_FALLBACK: (
+                    "Normals unavailable outside India: old WaveWarn "
+                    "heat-stress rule (heat index/WBGT plus hot "
+                    "night on 3+ days)."
+                ),
+            },
             "classification": {
                 "heat_event": (
-                    "A significant WaveWarn "
-                    "candidate heat period that "
-                    "has not met the persistence "
-                    "threshold."
+                    "Heatwave-criteria days that do not yet "
+                    "make a spell."
                 ),
                 "developing_heatwave": (
-                    "At least two consecutive "
-                    "candidate days are building "
-                    "toward the persistence "
-                    "threshold."
+                    "Consecutive heatwave-criteria days building "
+                    "toward the spell length."
                 ),
                 "heatwave": (
-                    "A consecutive candidate "
-                    "period meeting the configured "
-                    "minimum persistence threshold."
+                    "Consecutive heatwave-criteria days meeting "
+                    "the spell length."
                 ),
                 "timing_statuses": [
                     "none",
@@ -1810,18 +2034,18 @@ def heatwave_analysis_daily(
                 ],
             },
             "night_window": {
-                "start_hour": (
-                    NIGHT_START_HOUR
-                ),
-                "end_hour": (
-                    NIGHT_END_HOUR
-                ),
+                "start_hour": NIGHT_START_HOUR,
+                "end_hour": NIGHT_END_HOUR,
             },
             "note": (
-                "Heatwave assessment is a "
-                "WaveWarn model and is not "
-                "a universal global heatwave "
-                "standard."
+                "WaveWarn estimate using IMD-style criteria for "
+                "one point, from forecast data and reanalysis "
+                "normals. It is not an official IMD declaration; "
+                "see official_warning for that."
+                if is_india
+                else
+                "WaveWarn estimate, not an official declaration. "
+                "See official_warning for official alerts."
             ),
         },
 
