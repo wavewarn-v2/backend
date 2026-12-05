@@ -11,6 +11,7 @@ from wavewarn.main import app  # noqa: E402
 EXPECTED = {
     "/", "/health", "/ping",
     "/heatwave/analysis/daily",
+    "/alerts/check", "/alerts/personas",
     "/risk/model/live", "/risk/model/timeline", "/risk/model/forecast",
     "/risk/unified/hourly", "/risk/unified/daily",
     "/risk/heat/hourly", "/risk/heat/daily",

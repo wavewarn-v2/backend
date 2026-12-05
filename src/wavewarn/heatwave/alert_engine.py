@@ -1,0 +1,240 @@
+"""
+Alert engine: turns a heatwave assessment and an hourly forecast into the
+alerts one person should get, based on their persona.
+
+It is stateless. Every alert has a stable id built from the place, the date
+and the level, so the app can remember which ids it has already shown and
+only notify about new or escalated ones (a heatwave going from orange to red
+gets a new id; the same orange heatwave seen again does not).
+
+Alert kinds, most important first:
+  official     - an official (CAP) heat warning for this place
+  heatwave     - IMD-style heatwave at or above the persona's colour
+  heat_stress  - heat stress during the persona's exposure hours
+  warm_night   - nights that stay hot (personas with warm_nights)
+  air_quality  - air quality at or above the persona's tier
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, List, Optional
+
+from .personas import (
+    AQ_TIER_RANK,
+    LEVEL_RANK,
+    Persona,
+    advice_for,
+    heat_stress_tier,
+)
+
+LEVEL_LABEL = {"yellow": "Yellow", "orange": "Orange", "red": "Red"}
+KIND_ORDER = {"official": 0, "heatwave": 1, "heat_stress": 2, "warm_night": 3, "air_quality": 4}
+OFFICIAL_SEVERITY_LEVEL = {"Extreme": "red", "Severe": "orange", "Moderate": "yellow"}
+# Heat stress and air quality only look at today and tomorrow: further out
+# the hourly detail is too uncertain to act on.
+SHORT_HORIZON_DAYS = 2
+
+
+@dataclass
+class Alert:
+    id: str
+    kind: str
+    level: str  # yellow / orange / red
+    date: Optional[str]
+    title: str
+    body: str
+    priority: str  # "high" (may notify at night) or "normal"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def _hour_label(h: int) -> str:
+    suffix = "AM" if h < 12 else "PM"
+    return f"{(h % 12) or 12} {suffix}"
+
+
+def _day_label(date: str, today: Optional[str]) -> str:
+    if today and date == today:
+        return "today"
+    return f"on {date}"
+
+
+def _place_key(lat: float, lon: float) -> str:
+    return f"{lat:.2f},{lon:.2f}"
+
+
+def _official_alerts(heatwave: Dict[str, Any], key: str) -> List[Alert]:
+    out = []
+    for a in (heatwave.get("official_warning") or {}).get("alerts") or []:
+        ident = a.get("identifier") or a.get("source_url") or a.get("headline")
+        if not ident:
+            continue
+        level = OFFICIAL_SEVERITY_LEVEL.get(a.get("severity") or "", "orange")
+        title = a.get("event") or "Official heat warning"
+        body = a.get("headline") or a.get("description") or title
+        if a.get("instruction"):
+            body = f"{body} {a['instruction']}"
+        out.append(Alert(f"{key}|official|{ident}", "official", level, None,
+                         f"Official warning: {title}", body[:400], "high"))
+    return out
+
+
+def _heatwave_alert(
+    daily: List[Dict[str, Any]], persona: Persona, key: str,
+    today: Optional[str], country: Optional[str],
+) -> Optional[Alert]:
+    need = LEVEL_RANK.get(persona.heatwave_min_level, 2)
+    hits = [d for d in daily
+            if LEVEL_RANK.get((d.get("alert") or {}).get("level", "green"), 0) >= need]
+    if not hits:
+        return None
+    first = hits[0]
+    worst = max(hits, key=lambda d: LEVEL_RANK[d["alert"]["level"]])
+    level = worst["alert"]["level"]
+    reason = worst["alert"].get("reason") or ""
+    peak_t = worst.get("max_temperature_c")
+    when = _day_label(first["date"], today)
+    title = f"{LEVEL_LABEL[level]} heatwave alert {when}"
+    temp = f" Highs up to {peak_t:.0f}°C." if isinstance(peak_t, (int, float)) else ""
+    body = f"{reason}{temp} {advice_for(persona, level, country)}".strip()
+    return Alert(f"{key}|heatwave|{first['date']}|{level}", "heatwave", level,
+                 first["date"], title, body, "high" if level == "red" else "normal")
+
+
+def _heat_stress_alerts(
+    days: List[Dict[str, Any]], persona: Persona, key: str,
+    today: Optional[str], covered_dates: set, country: Optional[str],
+) -> List[Alert]:
+    out = []
+    for day in days[:SHORT_HORIZON_DAYS]:
+        date = day.get("date")
+        if date in covered_dates:
+            continue  # the heatwave alert already covers this day
+        hours = [
+            (h.get("hour"), (h.get("risk") or {}).get("score"))
+            for h in day.get("hourly") or []
+            if isinstance(h.get("hour"), int) and persona.in_exposure(h["hour"])
+        ]
+        hours = [(hr, s) for hr, s in hours if isinstance(s, (int, float))]
+        if not hours:
+            continue
+        peak_hour, peak = max(hours, key=lambda x: x[1])
+        if peak < persona.heat_stress_min_score:
+            continue
+        tier = heat_stress_tier(peak)
+        level = "red" if tier == "extreme" else "orange"
+        above = [hr for hr, s in hours if s >= persona.heat_stress_min_score]
+        span = f"{_hour_label(min(above))} to {_hour_label(max(above) + 1)}"
+        title = f"{tier.capitalize()} heat stress {_day_label(date, today)}"
+        body = (f"Heat stress peaks around {_hour_label(peak_hour)} "
+                f"({span}) during your {persona.exposure_label}. "
+                f"{advice_for(persona, level, country)}")
+        out.append(Alert(f"{key}|heat_stress|{date}|{tier}", "heat_stress", level,
+                         date, title, body, "normal"))
+    return out
+
+
+def _warm_night_alerts(
+    heatwave: Dict[str, Any], persona: Persona, key: str,
+    horizon_dates: List[str], today: Optional[str],
+) -> List[Alert]:
+    if not persona.warm_nights:
+        return []
+    nights = [n for n in (heatwave.get("heatwave") or {}).get("warm_nights") or []
+              if n.get("date") in horizon_dates]
+    if not nights:
+        return []
+    first = nights[0]
+    very = any(n.get("type") == "very_warm_night" for n in nights)
+    level = "orange" if very else "yellow"
+    title = f"Hot nights ahead, starting {_day_label(first['date'], today).replace('on ', '')}"
+    body = ("Nights will stay much warmer than normal, so the body cannot cool down. "
+            "Open windows after dark if it is cooler outside, use a fan and wet cloths, "
+            "and drink water before bed.")
+    return [Alert(f"{key}|warm_night|{first['date']}|{level}", "warm_night", level,
+                  first["date"], title, body, "normal")]
+
+
+def _air_quality_alerts(
+    days: List[Dict[str, Any]], persona: Persona, key: str, today: Optional[str],
+) -> List[Alert]:
+    need = AQ_TIER_RANK.get(persona.aq_min_tier, 3)
+    for day in days[:SHORT_HORIZON_DAYS]:
+        aq = (day.get("daily") or {}).get("air_quality") or {}
+        tier = aq.get("tier")
+        if tier is None or AQ_TIER_RANK.get(tier, -1) < need:
+            continue
+        category = (aq.get("category") or tier).replace("_", " ")
+        level = "red" if AQ_TIER_RANK[tier] >= 4 else "orange" if AQ_TIER_RANK[tier] >= 3 else "yellow"
+        date = day.get("date")
+        title = f"Air quality {category} {_day_label(date, today)}"
+        body = (f"AQI about {aq.get('aqi')} ({aq.get('standard_name') or 'AQI'}). "
+                "Limit long or hard activity outdoors and keep windows closed when the air is worst.")
+        return [Alert(f"{key}|air_quality|{date}|{tier}", "air_quality", level,
+                      date, title, body, "normal")]
+    return []
+
+
+def _today_advice(
+    daily: List[Dict[str, Any]], days: List[Dict[str, Any]],
+    persona: Persona, today: Optional[str], country: Optional[str],
+) -> Dict[str, Any]:
+    day0 = next((d for d in daily if d.get("date") == today), daily[0] if daily else {})
+    level = (day0.get("alert") or {}).get("level", "green")
+    if level not in LEVEL_RANK:
+        level = "green"
+    best_hours: List[int] = []
+    f0 = next((d for d in days if d.get("date") == day0.get("date")), None)
+    if f0:
+        scored = [(h["hour"], h["risk"]["score"]) for h in f0.get("hourly") or []
+                  if isinstance((h.get("risk") or {}).get("score"), (int, float))
+                  and 6 <= h.get("hour", -1) < 21]
+        best_hours = [hr for hr, _ in sorted(scored, key=lambda x: x[1])[:3]]
+    return {
+        "date": day0.get("date"),
+        "level": level,
+        "text": advice_for(persona, level, country),
+        "coolest_daytime_hours": sorted(best_hours),
+    }
+
+
+def evaluate(
+    *,
+    persona: Persona,
+    heatwave: Dict[str, Any],
+    forecast: Dict[str, Any],
+    latitude: float,
+    longitude: float,
+    horizon_days: int = 3,
+    today: Optional[str] = None,
+    country_code: Optional[str] = None,
+) -> Dict[str, Any]:
+    key = _place_key(latitude, longitude)
+    all_daily = heatwave.get("daily") or []
+    if today is None and all_daily:
+        today = all_daily[0].get("date")
+    daily = [d for d in all_daily if not today or d.get("date", "") >= today][:horizon_days]
+    days = [d for d in forecast.get("days") or [] if not today or d.get("date", "") >= today]
+    horizon_dates = [d.get("date") for d in daily]
+
+    alerts: List[Alert] = []
+    alerts += _official_alerts(heatwave, key)
+    hw = _heatwave_alert(daily, persona, key, today, country_code)
+    covered = set()
+    if hw:
+        alerts.append(hw)
+        need = LEVEL_RANK.get(persona.heatwave_min_level, 2)
+        covered = {d["date"] for d in daily
+                   if LEVEL_RANK.get((d.get("alert") or {}).get("level", "green"), 0) >= need}
+    alerts += _heat_stress_alerts(days, persona, key, today, covered, country_code)
+    alerts += _warm_night_alerts(heatwave, persona, key, horizon_dates, today)
+    alerts += _air_quality_alerts(days, persona, key, today)
+
+    alerts.sort(key=lambda a: (KIND_ORDER[a.kind], -LEVEL_RANK.get(a.level, 0)))
+    return {
+        "persona": persona.id,
+        "today": _today_advice(daily, days, persona, today, country_code),
+        "alerts": [a.to_dict() for a in alerts],
+    }

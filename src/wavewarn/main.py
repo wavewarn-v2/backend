@@ -32,6 +32,7 @@ from .routes import openaq
 from .routes import admin_status
 from .routes import admin_config
 from .routes import heatwave_analysis
+from .routes import alerts
 from .middleware.logging import RequestLogMiddleware
 
 # REMOVED (step 1): routes/live_risk.py and routes/timeline.py were stubs that
@@ -110,3 +111,4 @@ app.include_router(weather_openweather.router, tags=["sources-weather"])
 app.include_router(admin_status.router)
 app.include_router(admin_config.router)
 app.include_router(heatwave_analysis.router, tags=["risk"])
+app.include_router(alerts.router)
