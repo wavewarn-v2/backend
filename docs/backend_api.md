@@ -1,32 +1,360 @@
-# 🌊 WaveWarn V2 Backend API Docs
+# WaveWarn backend API
 
-## 🩺 Health & Ping
-**GET `/health`**  
-→ returns `{"status": "ok", "service": "wavewarn-backend"}`  
+Base URL: your deployment (local: `http://localhost:8000`). Interactive docs: `/docs`. All endpoints are `GET` and return JSON. Errors use FastAPI's `{"detail": ...}` with 400 or 422 for bad input and 502 when a weather provider fails.
 
-**GET `/ping`**  
-→ quick service check, returns `{"status": "ok"}`  
+Levels: heatwave colours are `green`, `yellow`, `orange`, `red` (and `unknown`). Heat-stress tiers are `safe` (0–19), `caution` (20–39), `moderate` (40–59), `high` (60–79), `extreme` (80–100) and `unknown`.
 
----
+## Endpoints used by the app
 
-## 🔥 Live Risk Endpoint
-**GET `/live-risk?lat=12.97&lon=77.59`**
+### `GET /heatwave/analysis/daily`
 
-### Parameters
-| Name | Type | Required | Description |
-|:------|:------|:------|:------|
-| `lat` | float | ✅ | Latitude |
-| `lon` | float | ✅ | Longitude |
-| `ts` | int | ❌ | Optional UNIX timestamp (seconds) |
+Heatwave assessment for up to 10 days: per-day IMD-style status and colour, spells, heat stress, region type, normals used and official CAP warnings. The app's main badge comes from `daily[].alert.level`. Each call is also written to the forecast log.
 
-### Example Response
+| Name | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `latitude` | yes |  |  |
+| `longitude` | yes |  |  |
+| `country_code` | no |  | ISO-2 country code used to discover official WMO/CAP warning sources. |
+| `days` | no | `7` |  |
+| `region_type` | no |  | IMD region type for India: plains (default, assumed), coastal or hilly. |
+
+Example (shortened):
+
+```json
+{
+  "location": {
+    "latitude": 28.61,
+    "longitude": 77.21,
+    "country_code": "IN"
+  },
+  "heatwave_active": true,
+  "heatwave_spans": [
+    {
+      "start_date": "2026-12-04",
+      "end_date": "2026-12-13",
+      "days": 10,
+      "severity": "extreme",
+      "category": "severe_heatwave",
+      "severe_days": 8,
+      "max_departure_c": 12.2
+    }
+  ],
+  "heatwave": {
+    "status": "active",
+    "classification": "heatwave",
+    "severity": "extreme",
+    "start_date": "2026-12-04",
+    "end_date": "2026-12-13",
+    "duration_days": 10,
+    "confirmed": true,
+    "minimum_consecutive_days": 2,
+    "candidate_day_count": 10,
+    "category": "severe_heatwave",
+    "rule": "imd_style",
+    "alert": {
+      "level": "red",
+      "action": "Take action",
+      "reason": "Severe heatwave on 8 days in a row.",
+      "date": "2026-12-04"
+    },
+    "warm_nights": [
+      {
+        "date": "2026-12-05",
+        "type": "warm_night"
+      }
+    ]
+  },
+  "heat_stress": {
+    "peak_tier": "extreme",
+    "peak_date": "2026-12-13",
+    "peak_heat_index_c": 74.73
+  },
+  "data": {
+    "weather_provider": "openmeteo",
+    "fallback_reason": null,
+    "hourly_hours": 240,
+    "requested_days": 10,
+    "data_status": "forecast"
+  },
+  "daily": [
+    {
+      "date": "2026-12-04",
+      "max_temperature_c": 43.0,
+      "min_temperature_c": 30.0,
+      "max_heat_index_c": 52.8,
+      "min_night_heat_index_c": 29.17,
+      "max_wbgt_proxy_c": 34.77,
+      "average_heat_index_c": 35.99,
+      "average_wbgt_proxy_c": 26.41,
+      "daytime_peak_tier": "extreme",
+      "heat_stress_score": 100,
+      "nighttime_recovery_score": 83.33,
+      "nighttime_recovery_tier": "good",
+      "heat_stress_candidate": true,
+      "peak_hour": 12,
+      "heatwave": {
+        "status": "heatwave",
+        "basis": "departure",
+        "eligible": true,
+        "normal_max_c": 38.0,
+        "departure_c": 5.0,
+        "threshold_c": 40.0,
+        "warm_night": null,
+        "normal_min_c": 26.0,
+        "min_departure_c": 4.0
+      },
+      "heatwave_candidate": true,
+      "alert": {
+        "level": "red",
+        "action": "Take action",
+        "reason": "Severe heatwave on 8 days in a row."
+      }
+    }
+  ],
+  "model": {
+    "name": "WaveWarn heatwave model",
+    "version": "heatwave-v2",
+    "rule": "imd_style",
+    "minimum_consecutive_days": 2,
+    "region_type": "plains",
+    "region_type_assumed": false,
+    "region": {
+      "region_type": "plains",
+      "source": "coast_dist
+```
+
+### `GET /risk/model/forecast`
+
+Ten-day hourly heat-stress forecast (score 0–100, tier, drivers) with a daily summary and air quality. Use `aqi_standard=naqi` for India.
+
+| Name | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `lat` | yes |  | Latitude |
+| `lon` | yes |  | Longitude |
+| `days` | no | `10` | Forecast days |
+| `aqi_standard` | no | `us_epa` | AQI scale: us_epa (default) or naqi (India CPCB). |
+
+Example (shortened):
+
 ```json
 {
   "ok": true,
-  "when": "2025-10-07T15:40:00Z",
-  "location": {"lat": 12.97, "lon": 77.59},
-  "score": 58,
-  "tier": "risk",
-  "drivers": {"heat_index": 34.8, "wbgt": 29.0, "lst_anomaly": 11.6}
+  "location": {
+    "lat": 28.61,
+    "lon": 77.21
+  },
+  "provider": "openmeteo",
+  "fallback_reason": null,
+  "days_requested": 10,
+  "days_returned": 10,
+  "days": [
+    {
+      "date": "2026-12-04",
+      "hourly": [
+        {
+          "hour": 12,
+          "weather": {
+            "temperature_c": 43.0,
+            "humidity_percent": 35,
+            "wind_speed_kmh": 6.0,
+            "solar_radiation": 800.0,
+            "cloud_cover_percent": 10
+          },
+          "risk": {
+            "score": 93,
+            "tier": "extreme",
+            "drivers": {
+              "heat_index_c": 52.8,
+              "wbgt_proxy_c": 34.8,
+              "apparent_temperature_c": 47.8
+            },
+            "insight": "Strong sun exposure • Seek shade."
+          }
+        }
+      ],
+      "daily": {
+        "max_score": 93,
+        "min_score": 28,
+        "avg_score": 48.12,
+        "tier": "extreme",
+        "peak_hour": 12,
+        "safest_hour": 0,
+        "max_temperature_c": 43.0,
+        "min_temperature_c": 30.0,
+        "avg_humidity_percent": 35.0,
+        "air_quality": {
+          "aqi": 86,
+          "tier": "unhealthy_for_sensitive",
+          "category": "satisfactory",
+          "standard": "naqi",
+          "standard_name": "India CPCB National Air Quality Index (approximate)",
+          "pm25_ugm3": 51.5,
+          "o3_ppb": 30.0,
+          "o3_ugm3": 60.0,
+          "source": "Open-Meteo AQ",
+          "confidence": "high",
+          "data_status": "forecast",
+          "components": {
+            "pm25": 86,
+            "o3": 60
+          }
+        },
+        "insight": "Extreme heat, satisfactory AQI • Peak around 12:00",
+        "data_status": "forecast"
+      }
+    }
+  ]
 }
+```
 
+### `GET /risk/model/live`
+
+Current conditions and heat stress for the present hour.
+
+| Name | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `lat` | yes |  | Latitude |
+| `lon` | yes |  | Longitude |
+
+Example (shortened):
+
+```json
+{
+  "ok": true,
+  "when": "2026-12-04T15:11:43.607863+00:00",
+  "weather_time_local": "2026-12-04T20:00",
+  "data_status": "forecast",
+  "provider": "openmeteo",
+  "fallback_reason": null,
+  "location": {
+    "lat": 28.61,
+    "lon": 77.21
+  },
+  "score": 28,
+  "tier": "caution",
+  "weather": {
+    "temperature_c": 30.0,
+    "humidity_percent": 35,
+    "wind_speed_kmh": 6.0,
+    "solar_radiation": 0.0,
+    "cloud_cover_percent": 10
+  },
+  "drivers": {
+    "heat_index_c": 29.2,
+    "wbgt_proxy_c": 22.5,
+    "apparent_temperature_c": 29.7
+  }
+}
+```
+
+### `GET /alerts/check`
+
+Alerts and today's advice for one place and persona. Alert ids are stable, so the app notifies only about ids it has not shown before. An escalation (orange to red) gets a new id.
+
+| Name | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `latitude` | yes |  |  |
+| `longitude` | yes |  |  |
+| `persona` | no | `general` | One of: general, outdoor_worker, older_adult, student, commuter, indoor |
+| `country_code` | no |  | ISO-2 country code |
+| `days` | no | `3` | How many days ahead to alert on |
+
+Example (shortened):
+
+```json
+{
+  "persona": "outdoor_worker",
+  "today": {
+    "date": "2026-12-04",
+    "level": "red",
+    "text": "Avoid hard work outside from 11 AM to 4 PM. Work in pairs, rest often in shade and drink ORS. Dizziness, confusion or no sweating is an emergency: call 108 or 112.",
+    "coolest_daytime_hours": [
+      6,
+      18,
+      19
+    ]
+  },
+  "alerts": [
+    {
+      "id": "28.61,77.21|heatwave|2026-12-04|red",
+      "kind": "heatwave",
+      "level": "red",
+      "date": "2026-12-04",
+      "title": "Red heatwave alert today",
+      "body": "Severe heatwave on 8 days in a row. Highs up to 43°C. Avoid hard work outside from 11 AM to 4 PM. Work in pairs, rest often in shade and drink ORS. Dizziness, confusion or no sweating is an emergency: call 108 or 112.",
+      "priority": "high"
+    }
+  ],
+  "location": {
+    "latitude": 28.61,
+    "longitude": 77.21,
+    "country_code": "IN"
+  },
+  "official_status": "OFFICIAL SOURCE UNAVAILABLE",
+  "disclaimer": "WaveWarn estimate in IMD style, not an official IMD warning. General guidance, not medical advice."
+}
+```
+
+### `GET /alerts/personas`
+
+The persona presets for the app's picker: thresholds, exposure hours and advice per colour.
+
+No parameters.
+
+Example (shortened):
+
+```json
+{
+  "personas": [
+    {
+      "id": "general",
+      "label": "General",
+      "description": "Healthy adult with a mix of indoor and outdoor time.",
+      "heatwave_min_level": "orange",
+      "heat_stress_min_score": 80,
+      "exposure_hours": [
+        [
+          10,
+          18
+        ]
+      ],
+      "exposure_label": "daytime",
+      "aq_min_tier": "unhealthy",
+      "warm_nights": false,
+      "advice": {
+        "green": "No heatwave. Drink water through the day.",
+        "yellow": "Hot spell. Carry water, wear light loose clothes and take breaks in shade.",
+        "orange": "Heatwave. Avoid the sun from noon to 4 PM, drink plenty of water and keep rooms cool.",
+        "red": "Severe heatwave. Stay out of the sun from 11 AM to 4 PM. Drink water every 20-30 minutes even if not thirsty. Check on people living alone."
+      }
+    }
+  ]
+}
+```
+
+## Other endpoints
+
+| Endpoint | Parameters | Purpose |
+| --- | --- | --- |
+| `GET /` | – | Service banner |
+| `GET/POST /admin/config` | – | Read or change runtime settings (needs `X-Admin-Token`) |
+| `GET /admin/status` | – | Provider and cache status (needs `X-Admin-Token`) |
+| `GET /forecast/air/hourly` | `lat`, `lon`, `days` | Hourly air-quality forecast |
+| `GET /forecast/air/summary` | `lat`, `lon`, `aq_days`, `extend_days` | Daily air-quality summary |
+| `GET /health` | – | Health check for load balancers |
+| `GET /ping` | – | Quick check |
+| `GET /risk/heat/daily` | `lat`, `lon`, `provider`, `days` | Daily heat-stress summary from a chosen provider |
+| `GET /risk/heat/hourly` | `lat`, `lon`, `provider`, `days` | Heat stress per hour from a chosen provider |
+| `GET /risk/model/timeline` | `lat`, `lon`, `hours` | Hourly heat stress for the next N hours |
+| `GET /risk/unified/daily` | `lat`, `lon`, `days_hourly`, `extend_days`, `w_heat`, `w_aqi`, `use_waqi_day1` | Heat and air quality combined per day |
+| `GET /risk/unified/hourly` | `lat`, `lon`, `days`, `w_heat`, `w_aqi` | Heat and air quality combined per hour (weighted) |
+| `GET /sources/air/openmeteo` | `lat`, `lon`, `days` | Raw Open-Meteo air quality |
+| `GET /sources/aq/waqi` | `lat`, `lon` | Nearest WAQI station |
+| `GET /sources/openaq/nearby` | `lat`, `lon`, `radius_m`, `expand_search`, `hours`, `max_locations` | Nearby OpenAQ stations |
+| `GET /sources/openweather/hourly/normalized` | `lat`, `lon`, `days`, `hours` | OpenWeather hourly in WaveWarn's shape |
+| `GET /sources/openweather/onecall/raw` | `lat`, `lon`, `exclude`, `units` | Raw OpenWeather One Call |
+| `GET /sources/power` | `url` | NASA POWER passthrough |
+| `GET /sources/wx/openmeteo` | `lat`, `lon`, `days`, `include_uv`, `include_apparent` | Raw Open-Meteo weather |
+| `GET /sources/wx/provider` | `lat`, `lon`, `days`, `prefer` | Weather through the provider fallback layer |
+
+Retired on purpose (they invented scores or used a second heat formula): `/live-risk`, `/risk/timeline`, `/sources/openmeteo-hourly`, `/forecast/daily`.

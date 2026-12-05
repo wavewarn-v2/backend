@@ -1,0 +1,30 @@
+# Render Blueprint: in the Render dashboard choose New > Blueprint and pick
+# this repository and branch. Fill the secret values (sync: false) when asked.
+services:
+  - type: web
+    name: wavewarn-backend
+    runtime: docker
+    plan: starter            # a persistent disk needs a paid instance
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: wavewarn-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: WAVEWARN_CACHE_DIR
+        value: /data
+      - key: WEATHER_PROVIDER_PREFER
+        value: auto
+      - key: CORS_ORIGINS
+        sync: false
+      - key: OPENAQ_API_KEY
+        sync: false
+      - key: WAQI_TOKEN
+        sync: false
+      - key: OWM_API_KEY
+        sync: false
+      - key: OPEN_METEO_API_KEY
+        sync: false
+      - key: ADMIN_TOKEN
+        generateValue: true

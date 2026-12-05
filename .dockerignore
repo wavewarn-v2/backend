@@ -1,0 +1,13 @@
+.env
+.env.*
+.git
+.github
+.agents
+.replit
+.pytest_cache
+**/__pycache__
+**/*.pyc
+docs
+src/wavewarn/tests
+src/*.csv
+*.log
