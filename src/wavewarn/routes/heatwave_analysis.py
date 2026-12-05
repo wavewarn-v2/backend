@@ -38,6 +38,7 @@ from ..heatwave.heatwave_evidence import (
     build_heatwave_evidence,
 )
 from ..heatwave import climatology
+from ..utils import forecast_log
 from ..heatwave.region_type import detect_region_type, RegionResult
 from ..heatwave.imd_heatwave import (
     IMD_MIN_DAYS,
@@ -1913,7 +1914,7 @@ def heatwave_analysis_daily(
         ),
     )
 
-    return {
+    response = {
         "location": {
             "latitude": latitude,
             "longitude": longitude,
@@ -2094,3 +2095,7 @@ def heatwave_analysis_daily(
             ),
         },
     }
+
+    # Store this forecast so it can be scored later (never fails the request).
+    forecast_log.log_heatwave_forecast(response)
+    return response

@@ -44,3 +44,4 @@ ENV/
 _backup_steps_1_2/
 *.bak
 src/backtest_results.csv
+src/forecast_scores.csv
