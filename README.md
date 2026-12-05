@@ -35,7 +35,7 @@ GitHub Actions runs the offline tests and a Docker build on every push (`.github
 ## Deploy
 
 - **Docker:** `docker build -t wavewarn-backend .`, then `docker run -p 8000:8000 --env-file .env -v wavewarn-data:/data wavewarn-backend`.
-- **Render:** go to New > Blueprint and pick this repo. `render.yaml` sets up a Docker web service with a 1 GB disk on `/data`. The disk needs a paid instance, because on the free plan the forecast log and normals cache are lost on every restart.
+- **Render:** go to New > Blueprint and pick this repo. `render.yaml` sets up a Docker web service on the free plan. Free instances sleep when idle and lose `/data` (forecast log, fetched normals) on every restart; the bundled normals still work. For production, set `plan: starter` and uncomment the 1 GB disk on `/data` in `render.yaml`.
 
 ## Configuration (`.env`)
 

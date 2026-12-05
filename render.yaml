@@ -4,13 +4,18 @@ services:
   - type: web
     name: wavewarn-backend
     runtime: docker
-    plan: starter            # a persistent disk needs a paid instance
+    # Free plan: no cost, but it sleeps after 15 minutes idle (the next
+    # request takes about a minute) and /data is wiped on every restart, so
+    # the forecast log and fetched normals do not last. The 115 bundled
+    # normals ship inside the image, so heatwave checks still work.
+    # For production switch to "starter" and uncomment the disk below.
+    plan: free
     healthCheckPath: /health
     autoDeploy: true
-    disk:
-      name: wavewarn-data
-      mountPath: /data
-      sizeGB: 1
+    # disk:
+    #   name: wavewarn-data
+    #   mountPath: /data
+    #   sizeGB: 1
     envVars:
       - key: WAVEWARN_CACHE_DIR
         value: /data
