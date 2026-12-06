@@ -14,7 +14,7 @@ OpenWeather fallback works here too.
 """
 
 from fastapi import APIRouter, Query, HTTPException
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 from ..models import RiskPoint, RiskTimeline
 
@@ -27,6 +27,7 @@ from ..utils.openmeteo_time import current_hour_index
 from ..utils.aqi import STANDARD_US_EPA, STANDARDS, compute_aqi
 from ..utils.data_status import FORECAST, EXTRAPOLATED
 from ..utils.weather_codes import LABELS as CONDITION_LABELS, hour_condition
+from ..heatwave.personas import PERSONAS, get_persona
 
 
 router = APIRouter(prefix="/risk/model", tags=["risk-model"])
@@ -64,9 +65,59 @@ POOR_AIR = {
 }
 
 
+# What a persona should do in an hour of each heat-stress band. The general
+# persona keeps the default wording. Commuters only get theirs in commute
+# hours; at night, older adults and people mostly indoors get a hot-night tip.
+PERSONA_HOUR_ACTIONS: Dict[str, Dict[str, str]] = {
+    "outdoor_worker": {
+        "caution": "Rest in shade 10 min every hour, keep water close",
+        "moderate": "Rest in shade every 45 min, a glass of water every 20 min",
+        "high": "Move heavy work to cooler hours, rest every 30 min, drink ORS",
+        "extreme": "Stop hard work outside, rest in shade and drink ORS",
+    },
+    "older_adult": {
+        "caution": "Stay in shade and sip water often",
+        "moderate": "Stay in a cool room, drink water every hour",
+        "high": "Stay indoors in the coolest room, use fans and wet cloths",
+        "extreme": "Do not go out; keep cool and have someone check on you",
+    },
+    "student": {
+        "caution": "Carry water and a cap",
+        "moderate": "Play in shade, drink water every break",
+        "high": "No outdoor sports now, rest in shade",
+        "extreme": "Stay indoors, no outdoor activity",
+    },
+    "commuter": {
+        "caution": "Carry water for the journey",
+        "moderate": "Cover your head, avoid waiting in the sun",
+        "high": "Travel later if you can, carry water and cover your head",
+        "extreme": "Avoid travel now, wait in shade or AC",
+    },
+    "indoor": {
+        "caution": "Close curtains on sunny windows",
+        "moderate": "Keep rooms cool with curtains and fans, drink water",
+        "high": "Stay in the coolest room, drink water often",
+        "extreme": "Stay in the coolest room, check on neighbours living alone",
+    },
+}
+HOT_NIGHT_ACTION = "Hot night: sleep in the coolest room, use a fan and drink water"
+
+
+def _persona_action(persona, tier: str, hour, daytime: bool):
+    if persona is None or tier not in ("caution", "moderate", "high", "extreme"):
+        return None
+    pid = getattr(persona, "id", None)
+    if not daytime and pid in ("older_adult", "indoor") and tier != "caution":
+        return HOT_NIGHT_ACTION
+    if pid == "commuter" and hour is not None and not persona.in_exposure(hour):
+        return None
+    return PERSONA_HOUR_ACTIONS.get(pid, {}).get(tier)
+
+
 def hour_tip(
     tier: str,
     *,
+    persona=None,
     temp=None,
     heat_index=None,
     wbgt=None,
@@ -81,6 +132,8 @@ def hour_tip(
     """
     One line for an hour card, built from that hour's numbers: what it feels
     like and what to do. At most one extra note (rain, UV, hot wind or air).
+    With a persona (heatwave.personas.Persona) the "what to do" part is the
+    persona's own action for that heat-stress band.
     """
     if tier == "unknown":
         return "Heat data unavailable for this hour."
@@ -103,6 +156,16 @@ def hour_tip(
         main = "Warm" + (f", feels like {f}" if f else "") + ". Carry water, use shade"
     else:
         main = "Comfortable. Good time to be outside" if daytime else "Comfortable and cooler"
+
+    action = _persona_action(persona, tier, hour, daytime)
+    if action:
+        head = {"extreme": "Dangerous heat", "high": "Very hot",
+                "moderate": "Hot", "caution": "Warm"}[tier]
+        if tier == "high" and wbgt is not None and wbgt >= 31:
+            head = f"WBGT {round(wbgt)}°"
+            main = f"{head}. {action}"
+        else:
+            main = head + (f", feels like {f}" if f else "") + f". {action}"
 
     extra = None
     if rain_pct is not None and rain_pct >= 60:
@@ -416,12 +479,24 @@ def model_10_day_forecast(
         STANDARD_US_EPA,
         description="AQI scale: us_epa (default) or naqi (India CPCB).",
     ),
+    persona: Optional[str] = Query(
+        None,
+        description="Persona id (see /alerts/personas) to tailor each hour's tip.",
+    ),
 ):
     if aqi_standard not in STANDARDS:
         raise HTTPException(
             status_code=422,
             detail=f"aqi_standard must be one of {', '.join(STANDARDS)}",
         )
+    if not isinstance(persona, str):  # called directly from Python (alerts route)
+        persona = None
+    if persona is not None and persona.strip().lower() not in PERSONAS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"persona must be one of {', '.join(PERSONAS)}",
+        )
+    p_obj = get_persona(persona) if persona else None
     try:
         hours = days * 24
         js = fetch_weather(lat, lon, days=days)
@@ -493,6 +568,7 @@ def model_10_day_forecast(
                     "drivers": drivers_from_assessment(a),
                     "insight": hour_tip(
                         a["tier"],
+                        persona=p_obj,
                         temp=temp,
                         heat_index=a.get("heat_index_c"),
                         wbgt=a.get("wbgt_proxy_c"),
@@ -589,6 +665,7 @@ def model_10_day_forecast(
             },
             "provider": js.get("provider"),
             "fallback_reason": js.get("fallback_reason"),
+            "persona": p_obj.id if p_obj else None,
             "days_requested": days,
             "days_returned": len(final_days),
             "days": final_days,

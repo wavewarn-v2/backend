@@ -92,3 +92,31 @@ def test_forecast_hours_carry_card_fields(monkeypatch):
     assert h["risk"]["insight"].endswith(".")
     # hourly AQI only covers the 5 days the air-quality forecast has
     assert days[6]["hourly"][12]["air_quality"] is None
+
+
+def test_persona_changes_the_action():
+    from wavewarn.heatwave.personas import get_persona
+    w = hour_tip("high", persona=get_persona("outdoor_worker"), temp=41, heat_index=45, hour=14, is_day=1)
+    assert w.startswith("Very hot, feels like 45°.") and "ORS" in w
+    o = hour_tip("moderate", persona=get_persona("older_adult"), temp=36, heat_index=39, hour=15, is_day=1)
+    assert "cool room" in o
+    # hot night tip for older adults
+    n = hour_tip("moderate", persona=get_persona("older_adult"), temp=33, heat_index=37, hour=23, is_day=0)
+    assert "Hot night" in n
+    # commuters get their tip only at commute hours
+    c_rush = hour_tip("high", persona=get_persona("commuter"), temp=40, heat_index=44, hour=18, is_day=1)
+    c_mid = hour_tip("high", persona=get_persona("commuter"), temp=40, heat_index=44, hour=14, is_day=1)
+    assert "Travel later" in c_rush and "Travel later" not in c_mid
+    # general keeps the default wording; safe hours unchanged for everyone
+    g = hour_tip("high", persona=get_persona("general"), temp=41, heat_index=45, rh=30, hour=14)
+    assert "Avoid the sun now" in g
+    assert hour_tip("safe", persona=get_persona("student"), temp=24, hour=8, is_day=1).startswith("Comfortable")
+
+
+def test_forecast_persona_param(monkeypatch):
+    monkeypatch.setattr(risk, "get_weather_hourly", _fake_weather)
+    monkeypatch.setattr(risk, "fetch_air_quality", _fake_aq)
+    c = TestClient(app)
+    r = c.get("/risk/model/forecast", params=dict(lat=28.61, lon=77.21, days=2, persona="student"))
+    assert r.status_code == 200 and r.json()["persona"] == "student"
+    assert c.get("/risk/model/forecast", params=dict(lat=28.61, lon=77.21, persona="pilot")).status_code == 422

@@ -135,6 +135,7 @@ Each hour also has the weather type (`condition`: clear, mostly_clear, partly_cl
 | `lon` | yes |  | Longitude |
 | `days` | no | `10` | Forecast days |
 | `aqi_standard` | no | `us_epa` | AQI scale: us_epa (default) or naqi (India CPCB). |
+| `persona` | no |  | Persona id (see /alerts/personas) to tailor each hour's tip. |
 
 Example (shortened):
 
