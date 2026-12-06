@@ -4,6 +4,8 @@ import requests
 
 from typing import Dict, Any, List, Optional
 
+from .weather_codes import wmo_from_owm
+
 from datetime import datetime, timezone
 
 
@@ -125,6 +127,8 @@ def normalize_to_openmeteo_shape(
 
     out_radiation: List[Optional[float]] = []
     out_cloud: List[Optional[float]] = []
+    out_pop: List[Optional[float]] = []
+    out_code: List[Optional[int]] = []
 
     for h in hourly:
         dt = h.get("dt")
@@ -149,10 +153,18 @@ def normalize_to_openmeteo_shape(
             h.get("feels_like")
         )
 
-        # Current OpenWeather hourly payload does not
-        # provide an equivalent UV/radiation value here.
-        out_uv.append(None)
+        # One Call 3.0 hourly has a UV index ("uvi") but no
+        # radiation value.
+        out_uv.append(h.get("uvi"))
         out_radiation.append(None)
+
+        # Chance of rain: OpenWeather gives 0-1, we use percent.
+        pop = h.get("pop")
+        out_pop.append(None if pop is None else round(float(pop) * 100))
+
+        # Weather type, mapped to the nearest WMO code.
+        wx = (h.get("weather") or [{}])[0] or {}
+        out_code.append(wmo_from_owm(wx.get("id")))
 
         # OpenWeather cloud cover is expressed as
         # cloudiness percentage.
@@ -178,6 +190,10 @@ def normalize_to_openmeteo_shape(
             "shortwave_radiation": out_radiation,
 
             "cloud_cover": out_cloud,
+
+            "precipitation_probability": out_pop,
+
+            "weather_code": out_code,
         }
     }
 
@@ -228,6 +244,8 @@ def fetch_hourly(
         "uv_index",
         "shortwave_radiation",
         "cloud_cover",
+        "precipitation_probability",
+        "weather_code",
     ]:
         norm["hourly"][key] = (
             norm["hourly"][key][:hours]

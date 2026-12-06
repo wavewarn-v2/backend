@@ -26,6 +26,7 @@ from ..utils.weather_provider import get_weather_hourly
 from ..utils.openmeteo_time import current_hour_index
 from ..utils.aqi import STANDARD_US_EPA, STANDARDS, compute_aqi
 from ..utils.data_status import FORECAST, EXTRAPOLATED
+from ..utils.weather_codes import LABELS as CONDITION_LABELS, hour_condition
 
 
 router = APIRouter(prefix="/risk/model", tags=["risk-model"])
@@ -57,26 +58,91 @@ def drivers_from_assessment(a: Dict[str, Any]) -> Dict[str, float]:
     return out
 
 
-def hourly_insight(tier: str, temp, rh, wind, radiation) -> str:
-    if tier in ["extreme", "high"]:
-        if rh is not None and rh >= 65:
-            return "Hot and humid • Take cooling breaks."
-        if wind is not None and wind <= 5:
-            return "High heat, weak wind • Limit exposure."
-        if radiation is not None and radiation >= 500:
-            return "Strong sun exposure • Seek shade."
-        return "High heat risk • Avoid peak exposure."
+POOR_AIR = {
+    "unhealthy_for_sensitive", "unhealthy", "very_unhealthy", "hazardous",
+    "poor", "very_poor", "severe",
+}
 
-    if tier == "moderate":
-        return "Moderate heat stress • Stay hydrated."
 
-    if tier == "caution":
-        return "Mild heat caution • Use shade."
-
+def hour_tip(
+    tier: str,
+    *,
+    temp=None,
+    heat_index=None,
+    wbgt=None,
+    rh=None,
+    wind=None,
+    uv=None,
+    rain_pct=None,
+    is_day=None,
+    hour=None,
+    aqi_category=None,
+) -> str:
+    """
+    One line for an hour card, built from that hour's numbers: what it feels
+    like and what to do. At most one extra note (rain, UV, hot wind or air).
+    """
     if tier == "unknown":
         return "Heat data unavailable for this hour."
+    daytime = bool(is_day) if is_day is not None else (hour is not None and 7 <= hour <= 18)
+    feels = heat_index if heat_index is not None else temp
+    f = f"{round(feels)}°" if feels is not None else None
 
-    return "Safe conditions • Normal activity okay."
+    if tier == "extreme":
+        main = "Dangerous heat" + (f", feels like {f}" if f else "") + ". Stay indoors or in cool shade"
+    elif tier == "high":
+        if wbgt is not None and wbgt >= 31:
+            main = f"WBGT {round(wbgt)}°: no hard outdoor work, rest often in shade"
+        elif rh is not None and rh >= 65:
+            main = "Hot and humid" + (f", feels like {f}" if f else "") + ". Take cooling breaks"
+        else:
+            main = "Very hot" + (f", feels like {f}" if f else "") + ". Avoid the sun now"
+    elif tier == "moderate":
+        main = ("Feels like " + f + ". " if f else "") + "Drink water and take shade breaks"
+    elif tier == "caution":
+        main = "Warm" + (f", feels like {f}" if f else "") + ". Carry water, use shade"
+    else:
+        main = "Comfortable. Good time to be outside" if daytime else "Comfortable and cooler"
+
+    extra = None
+    if rain_pct is not None and rain_pct >= 60:
+        extra = f"rain likely ({round(rain_pct)}%)"
+    elif daytime and uv is not None and uv >= 8:
+        extra = f"UV {round(uv)} is very high, cover up"
+    elif temp is not None and temp >= 40 and wind is not None and wind >= 20:
+        extra = "hot dry wind, cover your head and drink water"
+    elif aqi_category in POOR_AIR:
+        extra = "air is poor, avoid hard exercise"
+    return f"{main}; {extra}." if extra else f"{main}."
+
+
+def hourly_aqi_by_time(
+    lat: float, lon: float, days: int, standard: str = STANDARD_US_EPA
+) -> Dict[str, Dict[str, Any]]:
+    """
+    AQI for each forecast hour (first 5 days), keyed by local time string.
+    Indicative only: official AQI uses 24-hour (PM2.5) and 8-hour (O3)
+    averages, so a single hour can read higher or lower than the daily index.
+    """
+    try:
+        aq = fetch_air_quality(lat, lon, days=min(days, 5))
+    except Exception:
+        return {}
+    hh = aq.get("hourly", {}) or {}
+    times = hh.get("time", []) or []
+    pm25 = hh.get("pm2_5", []) or []
+    o3 = hh.get("ozone", []) or []
+    out: Dict[str, Dict[str, Any]] = {}
+    for i, t in enumerate(times):
+        p = pm25[i] if i < len(pm25) else None
+        o = o3[i] if i < len(o3) else None
+        if p is None and o is None:
+            continue
+        a = compute_aqi(p, None if o is None else float(o) / 2.0, standard)
+        if a.get("aqi") is None:
+            continue
+        out[t] = {"aqi": a["aqi"], "category": a["category"], "standard": a["standard"]}
+    return out
 
 
 def daily_insight(heat_tier: str, aq_tier_value: str | None, peak_hour) -> str:
@@ -360,6 +426,7 @@ def model_10_day_forecast(
         hours = days * 24
         js = fetch_weather(lat, lon, days=days)
         daily_aq = get_daily_air_quality(lat, lon, days, aqi_standard)
+        aqi_hourly = hourly_aqi_by_time(lat, lon, days, aqi_standard)
 
         h = js.get("hourly", {})
 
@@ -369,6 +436,10 @@ def model_10_day_forecast(
         winds = h.get("wind_speed_10m", [])
         radiation = h.get("shortwave_radiation", [])
         clouds = h.get("cloud_cover", [])
+        uvs = h.get("uv_index", []) or []
+        pops = h.get("precipitation_probability", []) or []
+        codes = h.get("weather_code", []) or []
+        is_days = h.get("is_day", []) or []
 
         days_map = {}
 
@@ -390,6 +461,12 @@ def model_10_day_forecast(
             wind = winds[i] if i < len(winds) else None
             rad = radiation[i] if i < len(radiation) else None
             cloud = clouds[i] if i < len(clouds) else None
+            uv = _at(uvs, i)
+            pop = _at(pops, i)
+            code = _at(codes, i)
+            is_day = _at(is_days, i)
+            condition, condition_source = hour_condition(code, cloud)
+            aqi_h = aqi_hourly.get(time_value)
 
             a = hourly_heat_assessment(temp, rh, wind, rad)
 
@@ -401,12 +478,32 @@ def model_10_day_forecast(
                     "wind_speed_kmh": wind,
                     "solar_radiation": rad,
                     "cloud_cover_percent": cloud,
+                    "uv_index": None if uv is None else round(float(uv), 1),
+                    "precipitation_probability_percent": pop,
+                    "weather_code": code,
+                    "condition": condition,
+                    "condition_label": CONDITION_LABELS.get(condition) if condition else None,
+                    "condition_source": condition_source,
+                    "is_day": None if is_day is None else bool(is_day),
                 },
+                "air_quality": aqi_h,
                 "risk": {
                     "score": a["score"],
                     "tier": a["tier"],
                     "drivers": drivers_from_assessment(a),
-                    "insight": hourly_insight(a["tier"], temp, rh, wind, rad),
+                    "insight": hour_tip(
+                        a["tier"],
+                        temp=temp,
+                        heat_index=a.get("heat_index_c"),
+                        wbgt=a.get("wbgt_proxy_c"),
+                        rh=rh,
+                        wind=wind,
+                        uv=uv,
+                        rain_pct=pop,
+                        is_day=is_day,
+                        hour=hour_part,
+                        aqi_category=(aqi_h or {}).get("category"),
+                    ),
                 },
             }
 

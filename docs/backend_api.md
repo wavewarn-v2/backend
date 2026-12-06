@@ -127,6 +127,8 @@ Example (shortened):
 
 Ten-day hourly heat-stress forecast (score 0–100, tier, drivers) with a daily summary and air quality. Use `aqi_standard=naqi` for India.
 
+Each hour also has the weather type (`condition`: clear, mostly_clear, partly_cloudy, cloudy, fog, drizzle, rain, showers, thunderstorm, snow; from the WMO weather code, or guessed from cloud cover when `condition_source` is `cloud_cover`), UV index, chance of rain, an indicative hourly AQI (first 5 days only; official AQI uses 24 h / 8 h averages) and `risk.insight`, a one-line tip built from that hour's numbers. When the OpenWeather fallback is used there is no sun or WBGT data and the forecast covers about 48 hours.
+
 | Name | Required | Default | Notes |
 | --- | --- | --- | --- |
 | `lat` | yes |  | Latitude |
@@ -158,7 +160,19 @@ Example (shortened):
             "humidity_percent": 35,
             "wind_speed_kmh": 6.0,
             "solar_radiation": 800.0,
-            "cloud_cover_percent": 10
+            "cloud_cover_percent": 10,
+            "uv_index": 10.0,
+            "precipitation_probability_percent": 5,
+            "weather_code": 0,
+            "condition": "clear",
+            "condition_label": "Clear",
+            "condition_source": "weather_code",
+            "is_day": true
+          },
+          "air_quality": {
+            "aqi": 96,
+            "category": "satisfactory",
+            "standard": "naqi"
           },
           "risk": {
             "score": 93,
@@ -168,7 +182,7 @@ Example (shortened):
               "wbgt_proxy_c": 34.8,
               "apparent_temperature_c": 47.8
             },
-            "insight": "Strong sun exposure • Seek shade."
+            "insight": "Dangerous heat, feels like 53°. Stay indoors or in cool shade; UV 10 is very high, cover up."
           }
         }
       ],
