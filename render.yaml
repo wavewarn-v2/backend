@@ -31,5 +31,7 @@ services:
         sync: false
       - key: OPEN_METEO_API_KEY
         sync: false
+      - key: WAVEWARN_FORECAST_DB_URL   # Supabase Session pooler URI
+        sync: false
       - key: ADMIN_TOKEN
         generateValue: true

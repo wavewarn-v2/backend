@@ -48,6 +48,7 @@ GitHub Actions runs the offline tests and a Docker build on every push (`.github
 | `ADMIN_TOKEN` | Turns on `/admin/*`. Off when unset. |
 | `WAVEWARN_CACHE_DIR` | Where normals and the forecast log are kept (default `~/.wavewarn_cache`) |
 | `WAVEWARN_FORECAST_LOG` | Path of the forecast log, or `off` |
+| `WAVEWARN_FORECAST_DB_URL` | Postgres connection string (e.g. Supabase "Session pooler" URI) to keep the forecast log in a database instead of a file. Use it on Render's free plan, where files are wiped on restart |
 
 Never commit `.env`.
 

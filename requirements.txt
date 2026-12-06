@@ -6,6 +6,8 @@ python-dotenv
 requests
 beautifulsoup4
 certifi
+# Forecast log in Postgres/Supabase (WAVEWARN_FORECAST_DB_URL)
+psycopg[binary]==3.2.*
 # Add back when the database / auth work starts:
 #   sqlalchemy>=2.0,<3.0
 #   psycopg2-binary

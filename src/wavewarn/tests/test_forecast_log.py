@@ -1,3 +1,4 @@
+import os
 from datetime import date
 
 import pytest
@@ -63,3 +64,45 @@ def test_recent_days_not_filled(monkeypatch):
     fl.log_heatwave_forecast(_resp())
     monkeypatch.setattr(vf, "_fetch_observed", lambda *a: pytest.fail("fetched too early"))
     assert vf.fill_observations(fl.connect(), today=date(2026, 5, 2)) == 0
+
+
+def test_describe_hides_password(monkeypatch):
+    monkeypatch.setenv("WAVEWARN_FORECAST_DB_URL", "postgresql://u:secret@db.example.com:5432/postgres")
+    assert "secret" not in fl.describe() and "db.example.com" in fl.describe()
+
+
+def test_database_write_runs_in_background(monkeypatch):
+    monkeypatch.setenv("WAVEWARN_FORECAST_DB_URL", "postgresql://u:p@127.0.0.1:1/x")
+    started = []
+    monkeypatch.setattr(fl.threading, "Thread",
+                        lambda target, args, daemon: type("T", (), {"start": lambda self: started.append(len(args[0]))})())
+    assert fl.log_heatwave_forecast(_resp()) == 3
+    assert started == [3]
+
+
+# Real Postgres (e.g. a local server or a Supabase test project):
+#   WAVEWARN_TEST_PG_URL=postgresql://... pytest -k postgres
+PG_URL = os.getenv("WAVEWARN_TEST_PG_URL")
+
+
+@pytest.mark.skipif(not PG_URL, reason="set WAVEWARN_TEST_PG_URL to run")
+def test_postgres_log_fill_and_score(monkeypatch):
+    monkeypatch.setenv("WAVEWARN_FORECAST_DB_URL", PG_URL)
+    con = fl.connect()
+    con.execute("DROP TABLE IF EXISTS heatwave_forecasts")
+    con.commit()
+    con.close()
+    assert fl.log_heatwave_forecast(_resp(), background=False) == 3
+    assert fl.log_heatwave_forecast(_resp(), background=False) == 0
+    monkeypatch.setattr(vf, "_fetch_observed",
+                        lambda c, lat, lon, s, e: {"2026-05-01": (45.0, 29.0),
+                                                   "2026-05-02": (39.0, 27.0),
+                                                   "2026-05-03": (46.0, 30.0)})
+    status = {45.0: "heatwave", 39.0: "none", 46.0: "heatwave"}
+    monkeypatch.setattr(vf, "_observed_status", lambda row, hi, lo: status[hi])
+    con = fl.connect()
+    assert vf.fill_observations(con, today=date(2026, 6, 1)) == 3
+    table = {t["lead_days"]: t for t in vf.score(con)}
+    assert table[0]["hits"] == 1 and table[1]["false_alarms"] == 1 and table[2]["misses"] == 1
+    assert con.execute("SELECT COUNT(*) AS n FROM heatwave_forecasts").fetchone()["n"] == 3
+    con.close()

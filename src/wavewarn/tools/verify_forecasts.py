@@ -6,6 +6,10 @@ plenty:
 
     python -m wavewarn.tools.verify_forecasts
 
+It reads the same log the backend writes: the Postgres database in
+WAVEWARN_FORECAST_DB_URL (e.g. Supabase) when that is set, otherwise the
+local SQLite file.
+
 For every logged forecast whose target day has passed (and is at least 2 days
 old, so the archive has it), it downloads the observed daily high and low for
 that grid cell from Open-Meteo's archive (ERA5), judges the observed day with
@@ -144,8 +148,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if con is None:
         print("Forecast logging is off (WAVEWARN_FORECAST_LOG=off).")
         return 1
-    total = con.execute("SELECT COUNT(*) FROM heatwave_forecasts").fetchone()[0]
-    print(f"{total} forecast rows logged at {forecast_log.log_path()}")
+    total = con.execute("SELECT COUNT(*) AS n FROM heatwave_forecasts").fetchone()["n"]
+    print(f"{total} forecast rows logged at {forecast_log.describe()}")
     if not args.no_fetch:
         print(f"Filled observations for {fill_observations(con)} rows.")
     table = score(con)
