@@ -33,6 +33,7 @@ from .routes import admin_status
 from .routes import admin_config
 from .routes import heatwave_analysis
 from .routes import alerts
+from .routes import push
 from .middleware.logging import RequestLogMiddleware
 
 # REMOVED (step 1): routes/live_risk.py and routes/timeline.py were stubs that
@@ -53,6 +54,17 @@ async def lifespan(app: FastAPI):
     if not os.getenv("ADMIN_TOKEN"):
         print("[ENV] ADMIN_TOKEN not set -> /admin/* routes are disabled")
 
+    # Server-side heat alerts by Firebase push, only when FCM is set up.
+    push_task = None
+    from .utils import fcm as _fcm
+    if _fcm.configured():
+        import asyncio
+        from .heatwave import push_runner
+        push_task = asyncio.create_task(push_runner.loop())
+        print(f"[ENV] Firebase push: on, checks every {push_runner.interval_minutes()} min")
+    else:
+        print("[ENV] Firebase push: off (FIREBASE_SERVICE_ACCOUNT_JSON not set)")
+
     if os.getenv("DEBUG_ROUTES") == "1":
         print("=== Registered routes ===")
         for r in app.routes:
@@ -60,6 +72,8 @@ async def lifespan(app: FastAPI):
             print(f"{methods:15} {getattr(r, 'path', '-')}")
         print("=========================")
     yield
+    if push_task is not None:
+        push_task.cancel()
 
 
 app = FastAPI(title="Wave Warn V2 API", lifespan=lifespan)
@@ -112,3 +126,4 @@ app.include_router(admin_status.router)
 app.include_router(admin_config.router)
 app.include_router(heatwave_analysis.router, tags=["risk"])
 app.include_router(alerts.router)
+app.include_router(push.router)

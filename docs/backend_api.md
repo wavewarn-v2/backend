@@ -347,6 +347,31 @@ Example (shortened):
 }
 ```
 
+### Push: `POST /push/register`, `POST /push/unregister`
+
+Server-sent heat alerts by Firebase Cloud Messaging. Only works when the server has `FIREBASE_SERVICE_ACCOUNT_JSON`; otherwise `/push/register` answers 503 and the app keeps its own background check.
+
+The app registers its FCM token with its persona, UTC offset (for quiet hours) and up to 10 places. Every `PUSH_CHECK_MINUTES` (default 60) the server runs the `/alerts/check` logic for each place and pushes alert ids that phone has not been sent. From 10 PM to 6 AM in the phone's time only high-priority alerts are pushed. Tokens that FCM reports as gone are removed; phones that have not re-registered for 60 days are forgotten.
+
+```json
+POST /push/register
+{
+  "token": "<FCM token>",
+  "platform": "android",
+  "persona": "outdoor_worker",
+  "utc_offset_min": 330,
+  "places": [{"name": "Delhi", "lat": 28.61, "lon": 77.21, "country_code": "IN"}]
+}
+-> {"ok": true, "places": 1, "check_every_minutes": 60}
+
+POST /push/unregister
+{"token": "<FCM token>"}
+```
+
+Admin (header `X-Admin-Token`): `GET /push/status` (FCM set up, storage, device count, last run) and `POST /push/run` (run the check now).
+
+Registrations are kept in Postgres when `WAVEWARN_DB_URL` or `WAVEWARN_FORECAST_DB_URL` is set (needed on Render's free plan), otherwise in a SQLite file.
+
 ## Other endpoints
 
 | Endpoint | Parameters | Purpose |
