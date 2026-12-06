@@ -63,3 +63,12 @@ def test_api_key_uses_customer_host(monkeypatch):
     monkeypatch.setenv("OPEN_METEO_API_KEY", "k")
     cl.fetch_archive_daily(1, 2)
     assert seen["url"] == cl.CUSTOMER_ARCHIVE_URL and seen["params"]["apikey"] == "k"
+
+
+def test_shipped_bundle_loads():
+    if not cl.BUNDLE_PATH.exists():
+        pytest.skip("no bundled normals in this checkout")
+    cells = cl.load_bundle(cl.BUNDLE_PATH)
+    assert len(cells) >= 100
+    delhi = cells.get("28.50_77.25")
+    assert delhi is not None and 35.0 < delhi.for_date("2026-05-15").tmax_mean_c < 45.0
