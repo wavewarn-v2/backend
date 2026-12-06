@@ -200,6 +200,54 @@ def _today_advice(
     }
 
 
+def _outlook(
+    all_daily: List[Dict[str, Any]], persona: Persona, today: Optional[str], days: int = 5,
+) -> List[Dict[str, Any]]:
+    """Heatwave colour for the next few days, and whether it is at or above
+    the colour this persona is alerted at."""
+    need = LEVEL_RANK.get(persona.heatwave_min_level, 2)
+    out = []
+    for d in [x for x in all_daily if not today or x.get("date", "") >= today][:days]:
+        level = (d.get("alert") or {}).get("level", "green")
+        if level not in LEVEL_RANK:
+            level = "green"
+        tmax = d.get("max_temperature_c")
+        out.append({
+            "date": d.get("date"),
+            "level": level,
+            "for_you": LEVEL_RANK[level] >= need and level != "green",
+            "max_temperature_c": round(float(tmax), 1) if isinstance(tmax, (int, float)) else None,
+        })
+    return out
+
+
+def _exposure(
+    days: List[Dict[str, Any]], persona: Persona, date: Optional[str],
+) -> Dict[str, Any]:
+    """Today's heat stress in this persona's exposure hours, hour by hour.
+    `above_limit` marks hours at or above the persona's heat-stress alert score."""
+    f0 = next((d for d in days if d.get("date") == date), days[0] if days else None)
+    hours = []
+    for h in (f0 or {}).get("hourly") or []:
+        hr, score = h.get("hour"), (h.get("risk") or {}).get("score")
+        if not isinstance(hr, int) or not isinstance(score, (int, float)):
+            continue
+        if not persona.in_exposure(hr):
+            continue
+        hours.append({
+            "hour": hr,
+            "score": int(round(score)),
+            "tier": heat_stress_tier(score),
+            "above_limit": score >= persona.heat_stress_min_score,
+        })
+    return {
+        "label": persona.exposure_label,
+        "windows": [list(w) for w in persona.exposure_hours],
+        "limit_score": persona.heat_stress_min_score,
+        "hours": hours,
+    }
+
+
 def evaluate(
     *,
     persona: Persona,
@@ -233,8 +281,11 @@ def evaluate(
     alerts += _air_quality_alerts(days, persona, key, today)
 
     alerts.sort(key=lambda a: (KIND_ORDER[a.kind], -LEVEL_RANK.get(a.level, 0)))
+    today_advice = _today_advice(daily, days, persona, today, country_code)
     return {
         "persona": persona.id,
-        "today": _today_advice(daily, days, persona, today, country_code),
+        "today": today_advice,
         "alerts": [a.to_dict() for a in alerts],
+        "outlook": _outlook(all_daily, persona, today),
+        "exposure": _exposure(days, persona, today_advice.get("date")),
     }

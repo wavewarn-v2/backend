@@ -172,3 +172,29 @@ def test_every_persona_has_all_advice():
         for lv in ("green", "yellow", "orange", "red"):
             text = advice_for(p, lv, "IN")
             assert text and "{emergency}" not in text
+
+
+def test_outlook_marks_days_for_this_persona():
+    hwp = {"daily": [_day("2026-05-01", "green", 36.0), _day("2026-05-02", "yellow"),
+                     _day("2026-05-03", "orange", 45.04)]}
+    kw = dict(heatwave=hwp, forecast={"days": []}, latitude=1, longitude=2, today="2026-05-01")
+    general = alert_engine.evaluate(persona=get_persona("general"), **kw)["outlook"]
+    worker = alert_engine.evaluate(persona=get_persona("outdoor_worker"), **kw)["outlook"]
+    assert [d["level"] for d in general] == ["green", "yellow", "orange"]
+    assert [d["for_you"] for d in general] == [False, False, True]
+    assert [d["for_you"] for d in worker] == [False, True, True]
+    assert general[2]["max_temperature_c"] == 45.0
+
+
+def test_exposure_hours_and_limit():
+    scores = [10] * 24
+    scores[9] = 65
+    fc = {"days": [_fday("2026-05-01", scores)]}
+    out = alert_engine.evaluate(persona=get_persona("commuter"), forecast=fc, latitude=1, longitude=2,
+                                today="2026-05-01", heatwave={"daily": [_day("2026-05-01", "green")]})
+    ex = out["exposure"]
+    assert ex["label"] == "commute times" and ex["limit_score"] == 60
+    assert [h["hour"] for h in ex["hours"]] == [8, 9, 10, 17, 18, 19, 20]
+    nine = next(h for h in ex["hours"] if h["hour"] == 9)
+    assert nine["above_limit"] and nine["tier"] == "high"
+    assert not any(h["above_limit"] for h in ex["hours"] if h["hour"] != 9)

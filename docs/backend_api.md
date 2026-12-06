@@ -264,7 +264,7 @@ Example (shortened):
 
 ### `GET /alerts/check`
 
-Alerts and today's advice for one place and persona. Alert ids are stable, so the app notifies only about ids it has not shown before. An escalation (orange to red) gets a new id.
+Alerts and today's advice for one place and persona. `outlook` gives the heatwave colour for the next 5 days and whether it reaches this persona's alert colour (`for_you`). `exposure` gives today's heat-stress score for each hour of the persona's exposure window; `above_limit` marks hours at or above the persona's alert score. Alert ids are stable, so the app notifies only about ids it has not shown before. An escalation (orange to red) gets a new id.
 
 | Name | Required | Default | Notes |
 | --- | --- | --- | --- |
@@ -300,6 +300,16 @@ Example (shortened):
       "priority": "high"
     }
   ],
+  "outlook": [
+    {"date": "2026-12-04", "level": "red", "for_you": true, "max_temperature_c": 43.0},
+    {"date": "2026-12-05", "level": "orange", "for_you": true, "max_temperature_c": 42.1}
+  ],
+  "exposure": {
+    "label": "work hours",
+    "windows": [[8, 18]],
+    "limit_score": 60,
+    "hours": [{"hour": 8, "score": 41, "tier": "moderate", "above_limit": false}]
+  },
   "location": {
     "latitude": 28.61,
     "longitude": 77.21,
