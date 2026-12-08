@@ -6,7 +6,7 @@ from .cache import aq_cache
 class OMAirError(Exception): ...
 
 def _ck(lat: float, lon: float, days: int) -> str:
-    return f"om_air:{round(lat, 2)}:{round(lon, 2)}:d{days}"
+    return f"om_air2:{round(lat, 2)}:{round(lon, 2)}:d{days}"
 
 def fetch_air_quality(lat: float, lon: float, days: int = 5) -> Dict[str, Any]:
     ck = _ck(lat, lon, days)
@@ -17,7 +17,7 @@ def fetch_air_quality(lat: float, lon: float, days: int = 5) -> Dict[str, Any]:
     url = (
         "https://air-quality-api.open-meteo.com/v1/air-quality"
         f"?latitude={lat}&longitude={lon}"
-        "&hourly=pm2_5,ozone"
+        "&hourly=pm2_5,pm10,ozone,nitrogen_dioxide"
         f"&forecast_days={days}&timezone=auto"
     )
     try:

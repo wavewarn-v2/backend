@@ -194,17 +194,24 @@ def hourly_aqi_by_time(
     hh = aq.get("hourly", {}) or {}
     times = hh.get("time", []) or []
     pm25 = hh.get("pm2_5", []) or []
+    pm10 = hh.get("pm10", []) or []
     o3 = hh.get("ozone", []) or []
+    no2 = hh.get("nitrogen_dioxide", []) or []
+
+    def at(arr, i):
+        return arr[i] if i < len(arr) else None
+
     out: Dict[str, Dict[str, Any]] = {}
     for i, t in enumerate(times):
-        p = pm25[i] if i < len(pm25) else None
-        o = o3[i] if i < len(o3) else None
-        if p is None and o is None:
+        p, p10, o, n = at(pm25, i), at(pm10, i), at(o3, i), at(no2, i)
+        if p is None and o is None and p10 is None and n is None:
             continue
-        a = compute_aqi(p, None if o is None else float(o) / 2.0, standard)
+        a = compute_aqi(p, None if o is None else float(o) / 2.0, standard,
+                        pm10_ugm3=p10, no2_ugm3=n)
         if a.get("aqi") is None:
             continue
-        out[t] = {"aqi": a["aqi"], "category": a["category"], "standard": a["standard"]}
+        out[t] = {"aqi": a["aqi"], "category": a["category"],
+                  "standard": a["standard"], "dominant": a["dominant"]}
     return out
 
 
@@ -255,12 +262,16 @@ def get_daily_air_quality(
         pm25 = hh.get("pm2_5", []) or []
         ozone_ugm3 = hh.get("ozone", []) or []
         ozone_ppb = [None if v is None else float(v) / 2.0 for v in ozone_ugm3]
+        pm10 = hh.get("pm10", []) or []
+        no2 = hh.get("nitrogen_dioxide", []) or []
 
         pm25_by_day = group_hourly_to_daily(times, pm25)
         o3_by_day = group_hourly_to_daily(times, ozone_ppb)
 
         pm25_daily = daily_mean(pm25_by_day)
         o3_daily = daily_mean(o3_by_day)
+        pm10_daily = daily_mean(group_hourly_to_daily(times, pm10)) if pm10 else {}
+        no2_daily = daily_mean(group_hourly_to_daily(times, no2)) if no2 else {}
 
         days_sorted = sorted(pm25_daily.keys() | o3_daily.keys())
         out: Dict[str, Dict[str, Any]] = {}
@@ -268,8 +279,10 @@ def get_daily_air_quality(
         for d in days_sorted:
             p = pm25_daily.get(d)
             o = o3_daily.get(d)
+            p10 = pm10_daily.get(d)
+            n = no2_daily.get(d)
 
-            a = compute_aqi(p, o, standard)
+            a = compute_aqi(p, o, standard, pm10_ugm3=p10, no2_ugm3=n)
 
             out[d] = {
                 "aqi": a["aqi"],
@@ -278,6 +291,9 @@ def get_daily_air_quality(
                 "standard": a["standard"],
                 "standard_name": a["standard_name"],
                 "pm25_ugm3": p,
+                "pm10_ugm3": p10,
+                "no2_ugm3": n,
+                "dominant": a["dominant"],
                 "o3_ppb": o,
                 "o3_ugm3": a["o3_ugm3"],
                 "source": "Open-Meteo AQ",
@@ -311,6 +327,8 @@ def get_daily_air_quality(
 
         pm25_decay = decay_extrapolate(last_pm25, extend_days, half_life_days=3.0)
         o3_decay = decay_extrapolate(last_o3, extend_days, half_life_days=3.0)
+        pm10_decay = decay_extrapolate(pm10_daily.get(last_aq_date), extend_days, half_life_days=3.0)
+        no2_decay = decay_extrapolate(no2_daily.get(last_aq_date), extend_days, half_life_days=3.0)
 
         wx_days_sorted = sorted(t_daily_max.keys())
 
@@ -337,7 +355,13 @@ def get_daily_air_quality(
             pm_est = None if base_pm is None else max(0.0, base_pm * (1.0 + temp_adj + wind_adj_pm))
             o3_est = None if base_o3 is None else max(0.0, base_o3 * (1.0 + temp_adj + wind_adj_o3))
 
-            a = compute_aqi(pm_est, o3_est, standard)
+            # PM10 follows PM2.5's wind adjustment; NO2 is local traffic and
+            # industry, so only the plain decay is used.
+            base_p10 = pm10_decay[i] if pm10_decay else None
+            p10_est = None if base_p10 is None else max(0.0, base_p10 * (1.0 + temp_adj + wind_adj_pm))
+            n_est = no2_decay[i] if no2_decay else None
+
+            a = compute_aqi(pm_est, o3_est, standard, pm10_ugm3=p10_est, no2_ugm3=n_est)
 
             out[d] = {
                 "aqi": a["aqi"],
@@ -346,6 +370,9 @@ def get_daily_air_quality(
                 "standard": a["standard"],
                 "standard_name": a["standard_name"],
                 "pm25_ugm3": pm_est,
+                "pm10_ugm3": p10_est,
+                "no2_ugm3": n_est,
+                "dominant": a["dominant"],
                 "o3_ppb": o3_est,
                 "o3_ugm3": a["o3_ugm3"],
                 "source": "Extrapolated (AQ decay + met adj)",

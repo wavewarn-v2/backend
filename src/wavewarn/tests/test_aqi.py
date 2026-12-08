@@ -72,3 +72,38 @@ def test_compute_aqi_standards():
     # combined-risk code still gets the EPA tier
     assert naqi["tier"] == "unhealthy_for_sensitive"
     assert naqi["o3_ugm3"] == 40.0
+
+
+from wavewarn.utils.aqi import aqi_no2, aqi_pm10, naqi_no2, naqi_pm10
+
+
+def test_pm10_and_no2_breakpoints():
+    assert naqi_pm10(50) == 50 and naqi_pm10(100) == 100 and naqi_pm10(250) == 200
+    assert naqi_pm10(350) == 300 and naqi_pm10(430) == 400 and naqi_pm10(900) == 500
+    assert naqi_no2(40) == 50 and naqi_no2(80) == 100 and naqi_no2(180) == 200
+    assert naqi_no2(280) == 300 and naqi_no2(400) == 400
+    assert aqi_pm10(54) == 50 and aqi_pm10(154) == 100 and aqi_pm10(None) is None
+    assert aqi_no2(53) == 50 and aqi_no2(100) == 100
+
+
+def test_dusty_day_is_led_by_pm10():
+    # Typical north-India pre-monsoon dust: PM2.5 moderate, PM10 very high.
+    a = compute_aqi(40.0, 20.0, "naqi", pm10_ugm3=300.0, no2_ugm3=30.0)
+    assert a["dominant"] == "pm10" and a["aqi"] == 250 and a["category"] == "poor"
+    assert set(a["components"]) == {"pm25", "pm10", "o3", "no2"}
+    # Without PM10 the same day would read only "satisfactory".
+    assert compute_aqi(40.0, 20.0, "naqi")["category"] == "satisfactory"
+
+
+def test_no2_counts_in_both_standards():
+    naqi = compute_aqi(10.0, 10.0, "naqi", no2_ugm3=200.0)
+    assert naqi["dominant"] == "no2" and naqi["category"] == "poor"
+    epa = compute_aqi(5.0, 10.0, "us_epa", no2_ugm3=188.0)  # 100 ppb
+    assert epa["dominant"] == "no2" and epa["aqi"] == 100
+
+
+def test_old_callers_unchanged():
+    a = compute_aqi(45.0, 20.0, "us_epa")
+    assert a["aqi"] == 124 and a["components"]["pm10"] is None
+    assert a["dominant"] == "pm25"
+    assert compute_aqi(None, None)["dominant"] is None

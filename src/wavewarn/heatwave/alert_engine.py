@@ -10,6 +10,7 @@ gets a new id; the same orange heatwave seen again does not).
 Alert kinds, most important first:
   official     - an official (CAP) heat warning for this place
   heatwave     - IMD-style heatwave at or above the persona's colour
+  cold_wave    - IMD-style cold wave at or above the persona's colour
   heat_stress  - heat stress during the persona's exposure hours
   warm_night   - nights that stay hot (personas with warm_nights)
   air_quality  - air quality at or above the persona's tier
@@ -29,7 +30,8 @@ from .personas import (
 )
 
 LEVEL_LABEL = {"yellow": "Yellow", "orange": "Orange", "red": "Red"}
-KIND_ORDER = {"official": 0, "heatwave": 1, "heat_stress": 2, "warm_night": 3, "air_quality": 4}
+KIND_ORDER = {"official": 0, "heatwave": 1, "cold_wave": 2, "heat_stress": 3,
+              "warm_night": 4, "air_quality": 5}
 OFFICIAL_SEVERITY_LEVEL = {"Extreme": "red", "Severe": "orange", "Moderate": "yellow"}
 # Heat stress and air quality only look at today and tomorrow: further out
 # the hourly detail is too uncertain to act on.
@@ -100,6 +102,29 @@ def _heatwave_alert(
     temp = f" Highs up to {peak_t:.0f}°C." if isinstance(peak_t, (int, float)) else ""
     body = f"{reason}{temp} {advice_for(persona, level, country)}".strip()
     return Alert(f"{key}|heatwave|{first['date']}|{level}", "heatwave", level,
+                 first["date"], title, body, "high" if level == "red" else "normal")
+
+
+def _cold_wave_alert(
+    daily: List[Dict[str, Any]], persona: Persona, key: str, today: Optional[str],
+) -> Optional[Alert]:
+    from .imd_coldwave import COLD_ADVICE
+    need = LEVEL_RANK.get(persona.heatwave_min_level, 2)
+    hits = [d for d in daily
+            if LEVEL_RANK.get((d.get("cold_alert") or {}).get("level", "green"), 0) >= need]
+    if not hits:
+        return None
+    first = hits[0]
+    # Worst colour first, then the coldest night among those days.
+    worst = max(hits, key=lambda d: (LEVEL_RANK[d["cold_alert"]["level"]],
+                                     -(d.get("min_temperature_c") if isinstance(
+                                         d.get("min_temperature_c"), (int, float)) else 99.0)))
+    level = worst["cold_alert"]["level"]
+    low = worst.get("min_temperature_c")
+    temp = f" Lows down to {low:.0f}°C." if isinstance(low, (int, float)) else ""
+    body = f"{worst['cold_alert'].get('reason') or ''}{temp} {COLD_ADVICE[level]}".strip()
+    title = f"{LEVEL_LABEL[level]} cold-wave alert {_day_label(first['date'], today)}"
+    return Alert(f"{key}|cold_wave|{first['date']}|{level}", "cold_wave", level,
                  first["date"], title, body, "high" if level == "red" else "normal")
 
 
@@ -276,6 +301,9 @@ def evaluate(
         need = LEVEL_RANK.get(persona.heatwave_min_level, 2)
         covered = {d["date"] for d in daily
                    if LEVEL_RANK.get((d.get("alert") or {}).get("level", "green"), 0) >= need}
+    cw = _cold_wave_alert(daily, persona, key, today)
+    if cw:
+        alerts.append(cw)
     alerts += _heat_stress_alerts(days, persona, key, today, covered, country_code)
     alerts += _warm_night_alerts(heatwave, persona, key, horizon_dates, today)
     alerts += _air_quality_alerts(days, persona, key, today)

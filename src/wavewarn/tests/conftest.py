@@ -1,4 +1,13 @@
+import os
+
 import pytest
+
+# Route tests send many requests from one test client: no rate limits or keys
+# there. test_access.py builds its own middleware with explicit settings.
+os.environ["RATE_LIMIT_PER_MIN"] = "0"
+os.environ["RATE_LIMIT_KEY_PER_MIN"] = "0"
+os.environ.pop("API_KEY_REQUIRED", None)
+os.environ.pop("WAVEWARN_API_KEYS", None)
 
 
 @pytest.fixture(autouse=True)

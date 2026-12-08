@@ -67,6 +67,43 @@ def aqi_o3(ppb: Optional[float]) -> Optional[int]:
     return _interp_aqi(float(ppb), _O3_BP, decimals=0)
 
 
+# PM10 (24-hour, ug/m3) and NO2 (1-hour, ppb). WaveWarn feeds daily means, so
+# NO2 reads lower than a true peak-hour index would.
+_PM10_BP = [
+    (0, 54, 0, 50),
+    (55, 154, 51, 100),
+    (155, 254, 101, 150),
+    (255, 354, 151, 200),
+    (355, 424, 201, 300),
+    (425, 504, 301, 400),
+    (505, 604, 401, 500),
+]
+
+_NO2_BP = [
+    (0, 53, 0, 50),
+    (54, 100, 51, 100),
+    (101, 360, 101, 150),
+    (361, 649, 151, 200),
+    (650, 1249, 201, 300),
+    (1250, 1649, 301, 400),
+    (1650, 2049, 401, 500),
+]
+
+NO2_UGM3_PER_PPB = 1.88  # at 25 C and 1 atm
+
+
+def aqi_pm10(ugm3: Optional[float]) -> Optional[int]:
+    if ugm3 is None:
+        return None
+    return _interp_aqi(float(ugm3), _PM10_BP, decimals=0)
+
+
+def aqi_no2(ppb: Optional[float]) -> Optional[int]:
+    if ppb is None:
+        return None
+    return _interp_aqi(float(ppb), _NO2_BP, decimals=0)
+
+
 def aqi_overall(pm25_ugm3: Optional[float], o3_ppb: Optional[float]) -> Optional[int]:
     a_pm = aqi_pm25(pm25_ugm3)
     a_o3 = aqi_o3(o3_ppb)
@@ -132,6 +169,34 @@ def _interp_naqi(c: Optional[float], bp) -> Optional[int]:
     return None
 
 
+# PM10 and NO2 are 24-hour averages in ug/m3.
+_NAQI_PM10_BP = [
+    (0, 50, 0, 50),
+    (51, 100, 51, 100),
+    (101, 250, 101, 200),
+    (251, 350, 201, 300),
+    (351, 430, 301, 400),
+    (431, 510, 401, 500),
+]
+
+_NAQI_NO2_BP = [
+    (0, 40, 0, 50),
+    (41, 80, 51, 100),
+    (81, 180, 101, 200),
+    (181, 280, 201, 300),
+    (281, 400, 301, 400),
+    (401, 500, 401, 500),
+]
+
+
+def naqi_pm10(ugm3: Optional[float]) -> Optional[int]:
+    return _interp_naqi(ugm3, _NAQI_PM10_BP)
+
+
+def naqi_no2(ugm3: Optional[float]) -> Optional[int]:
+    return _interp_naqi(ugm3, _NAQI_NO2_BP)
+
+
 def naqi_pm25(ugm3: Optional[float]) -> Optional[int]:
     return _interp_naqi(ugm3, _NAQI_PM25_BP)
 
@@ -156,26 +221,48 @@ def naqi_category(aqi: Optional[int]) -> str:
     return "severe"
 
 
+def _dominant(components: dict) -> Optional[str]:
+    vals = {k: v for k, v in components.items() if v is not None}
+    return max(vals, key=vals.get) if vals else None
+
+
 def compute_aqi(
     pm25_ugm3: Optional[float],
     o3_ppb: Optional[float],
     standard: str = STANDARD_US_EPA,
+    *,
+    pm10_ugm3: Optional[float] = None,
+    no2_ugm3: Optional[float] = None,
 ) -> dict:
     """
-    AQI in the requested standard.
+    AQI in the requested standard, from PM2.5, O3 and (when given) PM10 and NO2.
+    The overall index is the highest pollutant sub-index, as both standards do;
+    "dominant" names that pollutant.
 
     Always returns the US EPA tier as "tier" (the vocabulary the combined-risk
     code understands) and the standard's own category as "category".
     """
-    epa = aqi_overall(pm25_ugm3, o3_ppb)
+    no2_ppb = None if no2_ugm3 is None else float(no2_ugm3) / NO2_UGM3_PER_PPB
+    epa_parts = {
+        "pm25": aqi_pm25(pm25_ugm3),
+        "pm10": aqi_pm10(pm10_ugm3),
+        "o3": aqi_o3(o3_ppb),
+        "no2": aqi_no2(no2_ppb),
+    }
+    epa_vals = [v for v in epa_parts.values() if v is not None]
+    epa = max(epa_vals) if epa_vals else None
     epa_tier = aqi_tier(epa)
+    o3_ugm3 = None if o3_ppb is None else float(o3_ppb) * 2.0
     if standard == STANDARD_NAQI:
         # Open-Meteo ozone arrives in ug/m3 and is halved to ppb upstream;
         # double it back for NAQI, which uses ug/m3.
-        o3_ugm3 = None if o3_ppb is None else float(o3_ppb) * 2.0
-        a_pm = naqi_pm25(pm25_ugm3)
-        a_o3 = naqi_o3(o3_ugm3)
-        vals = [v for v in (a_pm, a_o3) if v is not None]
+        parts = {
+            "pm25": naqi_pm25(pm25_ugm3),
+            "pm10": naqi_pm10(pm10_ugm3),
+            "o3": naqi_o3(o3_ugm3),
+            "no2": naqi_no2(no2_ugm3),
+        }
+        vals = [v for v in parts.values() if v is not None]
         overall = max(vals) if vals else None
         return {
             "aqi": overall,
@@ -183,7 +270,8 @@ def compute_aqi(
             "tier": epa_tier,
             "standard": STANDARD_NAQI,
             "standard_name": NAQI_STANDARD,
-            "components": {"pm25": a_pm, "o3": a_o3},
+            "components": parts,
+            "dominant": _dominant(parts),
             "o3_ugm3": o3_ugm3,
         }
     return {
@@ -192,6 +280,7 @@ def compute_aqi(
         "tier": epa_tier,
         "standard": STANDARD_US_EPA,
         "standard_name": AQI_STANDARD,
-        "components": {"pm25": aqi_pm25(pm25_ugm3), "o3": aqi_o3(o3_ppb)},
-        "o3_ugm3": None if o3_ppb is None else float(o3_ppb) * 2.0,
+        "components": epa_parts,
+        "dominant": _dominant(epa_parts),
+        "o3_ugm3": o3_ugm3,
     }

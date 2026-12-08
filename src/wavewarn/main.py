@@ -34,7 +34,9 @@ from .routes import admin_config
 from .routes import heatwave_analysis
 from .routes import alerts
 from .routes import push
+from .routes import legal
 from .middleware.logging import RequestLogMiddleware
+from .middleware.access import AccessMiddleware, AccessSettings, describe as describe_access
 
 # REMOVED (step 1): routes/live_risk.py and routes/timeline.py were stubs that
 # returned fake scores derived from the latitude/longitude digits. A safety app
@@ -53,6 +55,7 @@ async def lifespan(app: FastAPI):
         print(f"[ENV] {name}: {'set' if os.getenv(name) else 'MISSING'}")
     if not os.getenv("ADMIN_TOKEN"):
         print("[ENV] ADMIN_TOKEN not set -> /admin/* routes are disabled")
+    print(describe_access(AccessSettings.from_env()))
 
     # Server-side heat alerts by Firebase push, only when FCM is set up.
     push_task = None
@@ -77,6 +80,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Wave Warn V2 API", lifespan=lifespan)
+
+# ---- API keys and rate limits (middleware/access.py) ----
+# Added before CORS so that 401/429 answers still carry CORS headers.
+app.add_middleware(AccessMiddleware)
 
 # ---- CORS ----
 # The API uses no cookies, so credentials are never needed. Set CORS_ORIGINS to
@@ -127,3 +134,4 @@ app.include_router(admin_config.router)
 app.include_router(heatwave_analysis.router, tags=["risk"])
 app.include_router(alerts.router)
 app.include_router(push.router)
+app.include_router(legal.router)

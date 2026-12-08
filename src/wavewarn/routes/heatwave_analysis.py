@@ -40,6 +40,7 @@ from ..heatwave.heatwave_evidence import (
 from ..heatwave import climatology
 from ..utils import forecast_log
 from ..heatwave.region_type import detect_region_type, RegionResult
+from ..heatwave.imd_coldwave import evaluate_coldwave
 from ..heatwave.imd_heatwave import (
     IMD_MIN_DAYS,
     PERCENTILE_MIN_DAYS,
@@ -1641,6 +1642,14 @@ def heatwave_analysis_daily(
             day["alert"] = None
         window_alert = None
 
+    # Cold waves use the same days, normals and region (imd_coldwave.py).
+    coldwave_summary = evaluate_coldwave(
+        daily_metrics,
+        normals,
+        is_india=is_india,
+        region_type=region,
+    )
+
     primary_span = _primary_span(
         heatwave_spans
     )
@@ -1944,6 +1953,10 @@ def heatwave_analysis_daily(
         "heatwave": (
             heatwave_classification
         ),
+
+        # Cold-wave estimate (IMD-style in India). Each day also carries
+        # "coldwave" and "cold_alert".
+        "coldwave": coldwave_summary,
 
         # Body heat stress (heat index / WBGT proxy). This is NOT the
         # heatwave definition; it says how hard the heat is on the body.

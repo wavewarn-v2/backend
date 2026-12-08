@@ -46,6 +46,11 @@ GitHub Actions runs the offline tests and a Docker build on every push (`.github
 | `WEATHER_PROVIDER_PREFER` | `auto` (Open-Meteo, then OpenWeather), `openmeteo` or `openweather` |
 | `CORS_ORIGINS` | Comma-separated web origins allowed to call the API. Empty means any. |
 | `ADMIN_TOKEN` | Turns on `/admin/*`. Off when unset. |
+| `WAVEWARN_API_KEYS` | API keys as `name:key` pairs, comma-separated. Make one with `python -m wavewarn.tools.make_api_key <name>` |
+| `API_KEY_REQUIRED` | `true` refuses requests without a valid key (401). Default `false` |
+| `RATE_LIMIT_PER_MIN` | Requests per minute per IP without a key (default 120, `0` = off). Over the limit: 429 with `Retry-After` |
+| `WAVEWARN_CONTACT_EMAIL` | Contact address shown on the public `/privacy` and `/delete-account` pages (the store links) |
+| `RATE_LIMIT_KEY_PER_MIN` | Requests per minute per key from one IP (default 600, `0` = off) |
 | `WAVEWARN_CACHE_DIR` | Where normals and the forecast log are kept (default `~/.wavewarn_cache`) |
 | `WAVEWARN_FORECAST_LOG` | Path of the forecast log, or `off` |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Firebase service-account key (raw JSON or base64). Turns on server-sent push alerts (`/push/*`) |
@@ -61,6 +66,7 @@ Never commit `.env`.
 | --- | --- |
 | `python -m wavewarn.tools.build_normals` | Refresh the bundled normals (`src/wavewarn/data/normals_bundle.json.gz`, 115 Indian cities) |
 | `python -m wavewarn.tools.backtest_heatwave` | Replay past heatwaves and calm periods. Last run: 8/11 caught, 0/6 false alarms. |
+| `python -m wavewarn.tools.make_api_key <name>` | Print a new `name:key` API key pair |
 | `python -m wavewarn.tools.verify_forecasts` | Score logged forecasts against what happened (bias, error, hits, misses, false alarms) |
 
 ## Layout

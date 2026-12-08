@@ -4,6 +4,20 @@ Base URL: your deployment (local: `http://localhost:8000`). Interactive docs: `/
 
 Levels: heatwave colours are `green`, `yellow`, `orange`, `red` (and `unknown`). Heat-stress tiers are `safe` (0–19), `caution` (20–39), `moderate` (40–59), `high` (60–79), `extreme` (80–100) and `unknown`.
 
+## API keys and rate limits
+
+Send a key in the `X-API-Key` header (or `?api_key=` for quick tests). Keys are set on the server in `WAVEWARN_API_KEYS`.
+
+- With `API_KEY_REQUIRED=false` (default), requests without a key still work, at the anonymous limit.
+- With `API_KEY_REQUIRED=true`, requests without a key get `401`. A wrong key always gets `401`.
+- Limits: `RATE_LIMIT_PER_MIN` (default 120) per IP without a key, and `RATE_LIMIT_KEY_PER_MIN` (default 600) per key from one IP.
+- Over the limit you get `429 {"detail": ..., "retry_after": <seconds>}` with a `Retry-After` header. Every answer carries `X-RateLimit-Limit` and `X-RateLimit-Remaining`.
+- `/`, `/health`, `/ping` and the docs pages are never limited and never need a key.
+
+## Public pages
+
+`GET /privacy` (privacy policy) and `GET /delete-account` (how to delete an account) are plain HTML pages for the Play Store and App Store listings. They never need a key.
+
 ## Endpoints used by the app
 
 ### `GET /heatwave/analysis/daily`
@@ -123,6 +137,26 @@ Example (shortened):
       "source": "coast_dist
 ```
 
+#### Cold waves
+
+The same response has a `coldwave` block, and each day in `daily` has `coldwave` and `cold_alert` (same shape as `alert`).
+
+- India (IMD-style, WaveWarn estimate): a day counts once Tmin falls to 10 °C on the plains, 15 °C on the coast or 0 °C in the hills. Then 4.5–6.4 °C below the normal minimum is a cold wave and more than 6.4 °C below is a severe cold wave. On the plains, Tmin ≤ 4 °C is a cold wave and ≤ 2 °C a severe one whatever the normal. `cold_day` flags days whose maximum is 4.5 °C or more below normal. Spells need 2 days in a row.
+- Elsewhere: Tmin at least 5 °C below the local normal, 3 days in a row (`rule: departure_5c`).
+- Colours follow the heatwave ones (yellow, orange, red).
+
+```json
+"coldwave": {
+  "rule": "imd_style_cold",
+  "region_type": "plains",
+  "alert": {"level": "orange", "action": "Be prepared", "reason": "Severe cold wave on 2 days in a row.", "date": "2027-01-02"},
+  "spells": [{"start_date": "2027-01-02", "end_date": "2027-01-04", "days": 3, "category": "severe_cold_wave", "severe_days": 2, "coldest_date": "2027-01-04", "coldest_min_temperature_c": 1.0}],
+  "cold_days": [],
+  "advice": "Cold wave. Stay indoors in the early morning, ...",
+  "note": "WaveWarn estimate from the forecast, not an official IMD warning."
+}
+```
+
 ### `GET /risk/model/forecast`
 
 Ten-day hourly heat-stress forecast (score 0–100, tier, drivers) with a daily summary and air quality. Use `aqi_standard=naqi` for India.
@@ -204,6 +238,9 @@ Example (shortened):
           "standard": "naqi",
           "standard_name": "India CPCB National Air Quality Index (approximate)",
           "pm25_ugm3": 51.5,
+          "pm10_ugm3": 92.0,
+          "no2_ugm3": 24.0,
+          "dominant": "pm25",
           "o3_ppb": 30.0,
           "o3_ugm3": 60.0,
           "source": "Open-Meteo AQ",
@@ -211,7 +248,9 @@ Example (shortened):
           "data_status": "forecast",
           "components": {
             "pm25": 86,
-            "o3": 60
+            "pm10": 92,
+            "o3": 60,
+            "no2": 30
           }
         },
         "insight": "Extreme heat, satisfactory AQI • Peak around 12:00",
@@ -221,6 +260,8 @@ Example (shortened):
   ]
 }
 ```
+
+Air quality uses four pollutants: PM2.5, PM10, ozone and NO2. The AQI is the highest of their sub-indices, and `dominant` names the pollutant that set it (`pm25`, `pm10`, `o3` or `no2`). Values come from daily means of the hourly forecast, so they approximate the official 24-hour (PM, NO2) and 8-hour (ozone) indices. Each hour's `air_quality` also carries `dominant`.
 
 ### `GET /risk/model/live`
 
@@ -319,6 +360,8 @@ Example (shortened):
   "disclaimer": "WaveWarn estimate in IMD style, not an official IMD warning. General guidance, not medical advice."
 }
 ```
+
+Alert `kind` is one of `official`, `heatwave`, `cold_wave`, `heat_stress`, `warm_night`, `air_quality` (that is also their order).
 
 ### `GET /alerts/personas`
 

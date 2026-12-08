@@ -120,3 +120,27 @@ def test_forecast_persona_param(monkeypatch):
     r = c.get("/risk/model/forecast", params=dict(lat=28.61, lon=77.21, days=2, persona="student"))
     assert r.status_code == 200 and r.json()["persona"] == "student"
     assert c.get("/risk/model/forecast", params=dict(lat=28.61, lon=77.21, persona="pilot")).status_code == 422
+
+
+def _fake_aq_dusty(lat, lon, days=5):
+    js = _fake_aq(lat, lon, days)
+    n = len(js["hourly"]["time"])
+    js["hourly"]["pm2_5"] = [40.0] * n
+    js["hourly"]["pm10"] = [300.0] * n
+    js["hourly"]["nitrogen_dioxide"] = [30.0] * n
+    return js
+
+
+def test_forecast_reports_pm10_and_no2(monkeypatch):
+    monkeypatch.setattr(risk, "get_weather_hourly", _fake_weather)
+    monkeypatch.setattr(risk, "fetch_air_quality", _fake_aq_dusty)
+    r = TestClient(app).get("/risk/model/forecast",
+                            params=dict(lat=28.61, lon=77.21, days=7, aqi_standard="naqi"))
+    assert r.status_code == 200, r.text
+    days = r.json()["days"]
+    aq = days[0]["daily"]["air_quality"]
+    assert aq["pm10_ugm3"] == 300.0 and aq["no2_ugm3"] == 30.0
+    assert aq["dominant"] == "pm10" and aq["category"] == "poor"
+    assert days[0]["hourly"][12]["air_quality"]["dominant"] == "pm10"
+    # days 6-7 are estimated and still carry PM10
+    assert days[6]["daily"]["air_quality"]["pm10_ugm3"] < 300.0
