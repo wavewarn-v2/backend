@@ -254,7 +254,7 @@ def _steps(mode: str, persona: Persona, *, heat_lv: str, cold_lv: str,
 
 
 def _headline(mode: str, persona: Persona, *, tmax, tmin, rows_you, air, heat_lv, cold_lv,
-              rain_max) -> str:
+              rain_max, late: bool = False) -> str:
     you = persona.exposure_label
     if mode == "heat":
         peak = max((r for r in rows_you if r["feels"] is not None), key=lambda r: r["feels"], default=None)
@@ -268,8 +268,9 @@ def _headline(mode: str, persona: Persona, *, tmax, tmin, rows_you, air, heat_lv
         low = f", down to {tmin:.0f}° at night" if tmin is not None else ""
         first = f"{cold_lv.capitalize()} cold-wave day" if LEVEL_RANK.get(cold_lv, 0) > 0 else "Cold day"
         return f"{first}{low}. Dress warm for your {you}."
-    parts = [f"Comfortable day, {tmin:.0f}° to {tmax:.0f}°" if tmin is not None and tmax is not None
-             else "Comfortable day"]
+    when = "Comfortable evening" if late else "Comfortable day"
+    parts = [f"{when}, {tmin:.0f}° to {tmax:.0f}°" if tmin is not None and tmax is not None
+             else when]
     if rain_max >= 60:
         parts.append("rain likely")
     if air and air["level"] in ("poor", "very_poor", "severe"):
@@ -312,7 +313,8 @@ def build(
                    tmin=tmin, tmax=tmax, air=air, uv_max=uv_max, rain_max=rain_max,
                    wind_max=wind_max, cc=country_code)
     headline = _headline(mode, persona, tmax=tmax, tmin=tmin, rows_you=rows_you, air=air,
-                         heat_lv=heat_lv, cold_lv=cold_lv, rain_max=rain_max)
+                         heat_lv=heat_lv, cold_lv=cold_lv, rain_max=rain_max,
+                         late=bool(rows_all) and rows_all[0]["hour"] >= 17)
 
     # Best hours to be out: most comfortable feels-like between 6 AM and 9 PM.
     def comfort(r):

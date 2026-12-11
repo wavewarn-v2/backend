@@ -53,6 +53,7 @@ SYSTEM = (
 
 _cache = TTLCache(ttl_seconds=3600, max_items=2048)
 _rest_until: Dict[str, float] = {}
+_last_error: Dict[str, str] = {}
 _lock = threading.Lock()
 
 
@@ -81,7 +82,8 @@ def status() -> Dict[str, Any]:
         "order": _order(),
         "providers": {
             n: {"configured": bool(_key(n)), "model": _model(n),
-                "resting": _rest_until.get(n, 0) > now}
+                "resting": _rest_until.get(n, 0) > now,
+                "last_error": _last_error.get(n)}
             for n in PROVIDERS
         },
         "cache": _cache.stats(),
@@ -179,6 +181,30 @@ def clean(text: Optional[str]) -> Optional[str]:
     return t
 
 
+def _describe(e: Exception) -> str:
+    """Short reason for /me/ai-status. Never includes the key."""
+    msg = type(e).__name__
+    resp = getattr(e, "response", None)
+    code = getattr(e, "status_code", None) or getattr(resp, "status_code", None)
+    if code:
+        msg += f" {code}"
+    detail = ""
+    try:
+        if resp is not None:
+            j = resp.json()
+            err = j.get("error") if isinstance(j, dict) else None
+            detail = (err.get("message") if isinstance(err, dict) else str(err or j))
+    except Exception:
+        detail = str(e)
+    if not detail:
+        detail = str(e)
+    for k in ("claude", "gemini", "openai"):
+        key = _key(k)
+        if key:
+            detail = detail.replace(key, "***")
+    return f"{msg}: {detail[:240]}"
+
+
 def _prompt(facts: Dict[str, Any]) -> str:
     return "Facts for today (JSON):\n" + json.dumps(facts, ensure_ascii=False, sort_keys=True)
 
@@ -203,11 +229,15 @@ def one_liner(facts: Dict[str, Any], fallback: str) -> Tuple[str, str]:
         try:
             line = clean(PROVIDERS[name](prompt))
         except Exception as e:  # network, auth, quota, bad model name
-            log.warning("ai_text: %s failed: %s", name, type(e).__name__)
+            _last_error[name] = _describe(e)
+            log.warning("ai_text: %s failed: %s", name, _last_error[name])
             with _lock:
                 _rest_until[name] = time.time() + REST_AFTER_FAIL_S
             continue
+        if not line:
+            _last_error[name] = "empty or unusable answer"
         if line:
+            _last_error.pop(name, None)
             out = (line, name)
             _cache.set(ck, out)
             return out
@@ -219,3 +249,4 @@ def one_liner(facts: Dict[str, Any], fallback: str) -> Tuple[str, str]:
 def reset_for_tests() -> None:
     _cache._data.clear()
     _rest_until.clear()
+    _last_error.clear()

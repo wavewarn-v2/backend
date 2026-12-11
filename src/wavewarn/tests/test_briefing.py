@@ -214,3 +214,17 @@ def test_status_never_shows_keys(monkeypatch, client_for):
 def test_wind_chill_and_air_words():
     assert briefing.wind_chill(0, 20) < 0
     assert briefing.air_words({"category": "very_poor", "aqi": 320})["level"] == "very_poor"
+
+
+def test_status_shows_last_error_without_key(monkeypatch):
+    ai_text.reset_for_tests()
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gem-key")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def bad(p):
+        raise RuntimeError("404 model not found for key secret-gem-key")
+    _providers(monkeypatch, gemini=bad)
+    ai_text.one_liner({"z": 1}, "rule")
+    err = ai_text.status()["providers"]["gemini"]["last_error"]
+    assert "404" in err and "secret-gem-key" not in err
