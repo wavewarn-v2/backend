@@ -179,3 +179,30 @@ def test_store_on_postgres(monkeypatch):
     assert push_store.counts() == {"devices": 1, "sent_records": 1}
     push_store.delete_device(TOKEN)
     assert push_store.counts()["devices"] == 0
+
+
+def test_place_roles_choose_alerts():
+    from wavewarn.utils.push_store import clean_places
+    places = clean_places([{"lat": 1, "lon": 1, "role": "WORK"}, {"lat": 1, "lon": 1, "role": "x"},
+                           {"lat": 1, "lon": 1}])
+    assert [p["role"] for p in places] == ["work", None, None]
+    w = push_runner.wanted
+    assert w(None, "heat_stress") and w("here", "warm_night")
+    assert w("work", "heat_stress") and not w("work", "warm_night")
+    assert w("home", "warm_night") and not w("home", "heat_stress")
+    assert w("saved", "heatwave") and not w("saved", "air_quality")
+
+
+def test_run_respects_roles():
+    c = TestClient(app)
+    _register(c, places=[{"name": "Office", "lat": 28.61, "lon": 77.21, "country_code": "IN",
+                          "role": "saved"}])
+    sent = []
+    res = {"alerts": [{"id": "s1", "kind": "heat_stress", "level": "orange", "title": "t",
+                       "body": "b", "priority": "normal"},
+                      {"id": "h1", "kind": "heatwave", "level": "orange", "title": "t",
+                       "body": "b", "priority": "normal"}]}
+    push_runner.run_once(check=lambda *a: res,
+                         send=lambda t, ti, b, d, high=False: sent.append(d["alert_id"]) or "ok",
+                         now_utc=datetime(2026, 5, 1, 6, 30, tzinfo=timezone.utc))
+    assert sent == ["h1"]

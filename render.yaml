@@ -45,5 +45,11 @@ services:
         value: "600"
       - key: WAVEWARN_CONTACT_EMAIL   # shown on /privacy and /delete-account
         sync: false
+      - key: ANTHROPIC_API_KEY        # AI one-liners: Claude first
+        sync: false
+      - key: GEMINI_API_KEY           # backup 1
+        sync: false
+      - key: OPENAI_API_KEY           # backup 2 (ChatGPT)
+        sync: false
       - key: ADMIN_TOKEN
         generateValue: true

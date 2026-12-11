@@ -24,6 +24,25 @@ _run_lock = threading.Lock()
 last_run: Dict[str, Any] = {}
 
 
+# Monitoring follows the person, not just the map: where they are now gets
+# everything; home gets day-wide and night alerts; work (or school, or the
+# route) gets the alerts for their exposure hours; other saved places only
+# the big ones.
+ROLE_KINDS = {
+    "here": None,  # all kinds
+    "home": {"official", "heatwave", "cold_wave", "warm_night", "air_quality"},
+    "work": {"official", "heatwave", "cold_wave", "heat_stress", "air_quality"},
+    "saved": {"official", "heatwave", "cold_wave"},
+}
+
+
+def wanted(role: Optional[str], kind: Optional[str]) -> bool:
+    if not role:
+        return True
+    kinds = ROLE_KINDS.get(role, ROLE_KINDS["saved"])
+    return kinds is None or kind in kinds
+
+
 def interval_minutes() -> int:
     try:
         return max(15, int(os.getenv("PUSH_CHECK_MINUTES") or 60))
@@ -79,7 +98,7 @@ def run_once(
                     continue
                 for a in result.get("alerts") or []:
                     aid = a.get("id")
-                    if not aid or aid in seen:
+                    if not aid or aid in seen or not wanted(place.get("role"), a.get("kind")):
                         continue
                     high = a.get("priority") == "high"
                     if quiet and not high:

@@ -88,6 +88,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# What a watched place is to this person. Decides which alerts it sends
+# (heatwave/push_runner.ROLE_KINDS).
+ROLES = ("here", "home", "work", "saved")
+
+
 def clean_places(places: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     for p in places[:MAX_PLACES]:
@@ -102,6 +107,8 @@ def clean_places(places: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "lat": round(lat, 4),
             "lon": round(lon, 4),
             "country_code": (str(p.get("country_code") or "")[:2].upper() or None),
+            # No role (older app versions) means "send everything", as before.
+            "role": role if (role := str(p.get("role") or "").lower()) in ROLES else None,
         })
     return out
 

@@ -24,6 +24,34 @@ from . import heatwave_analysis, risk
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 
+def fetch_inputs(latitude: float, longitude: float, cc: Optional[str]):
+    """Heatwave analysis, 10-day forecast and the place's local date.
+
+    Judge the whole 10-day window so a long spell gets its real colour
+    (IMD colours depend on how many days it lasts). Same requests as the
+    app's forecast screen, so they come from cache. Also used by /me.
+    """
+    fetch_days = 10
+    heatwave = heatwave_analysis.heatwave_analysis_daily(
+        latitude=latitude,
+        longitude=longitude,
+        country_code=cc,
+        days=fetch_days,
+        region_type=None,
+    )
+    forecast = risk.model_10_day_forecast(
+        lat=latitude,
+        lon=longitude,
+        days=fetch_days,
+        aqi_standard=STANDARD_NAQI if cc == "IN" else STANDARD_US_EPA,
+    )
+    try:
+        today = local_today_iso(get_weather_hourly(latitude, longitude, days=fetch_days))
+    except Exception:
+        today = None
+    return heatwave, forecast, today
+
+
 @router.get("/personas", response_model=dict)
 def list_personas() -> Dict[str, Any]:
     return {"personas": [p.to_dict() for p in PERSONAS.values()]}
@@ -44,28 +72,7 @@ def check_alerts(
             detail=f"persona must be one of {', '.join(PERSONAS)}",
         )
     cc = (country_code or "").strip().upper() or None
-    # Judge the whole 10-day window so a long spell gets its real colour
-    # (IMD colours depend on how many days it lasts), then alert only on the
-    # next `days`. Same request as the app's forecast screen, so it is cached.
-    fetch_days = 10
-
-    heatwave = heatwave_analysis.heatwave_analysis_daily(
-        latitude=latitude,
-        longitude=longitude,
-        country_code=cc,
-        days=fetch_days,
-        region_type=None,
-    )
-    forecast = risk.model_10_day_forecast(
-        lat=latitude,
-        lon=longitude,
-        days=fetch_days,
-        aqi_standard=STANDARD_NAQI if cc == "IN" else STANDARD_US_EPA,
-    )
-    try:
-        today = local_today_iso(get_weather_hourly(latitude, longitude, days=fetch_days))
-    except Exception:
-        today = None
+    heatwave, forecast, today = fetch_inputs(latitude, longitude, cc)
 
     result = evaluate(
         persona=get_persona(p),

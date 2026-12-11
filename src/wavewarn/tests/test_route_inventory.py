@@ -12,6 +12,7 @@ EXPECTED = {
     "/", "/health", "/ping",
     "/heatwave/analysis/daily",
     "/alerts/check", "/alerts/personas",
+    "/me/briefing", "/me/ai-status",
     "/push/register", "/push/unregister", "/push/status", "/push/run",
     "/risk/model/live", "/risk/model/timeline", "/risk/model/forecast",
     "/risk/unified/hourly", "/risk/unified/daily",

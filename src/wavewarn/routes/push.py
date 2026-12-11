@@ -27,6 +27,7 @@ class Place(BaseModel):
     lat: float = Field(..., ge=-90, le=90)
     lon: float = Field(..., ge=-180, le=180)
     country_code: Optional[str] = Field(None, max_length=2)
+    role: Optional[str] = Field(None, max_length=10, description="here | home | work | saved")
 
 
 class Registration(BaseModel):

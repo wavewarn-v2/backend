@@ -8,6 +8,8 @@ beautifulsoup4
 certifi
 # Forecast log in Postgres/Supabase (WAVEWARN_FORECAST_DB_URL)
 psycopg[binary]==3.2.*
+# AI one-liners (ANTHROPIC_API_KEY; Gemini/OpenAI backups use plain httpx)
+anthropic>=1.17,<2
 # Firebase push (FIREBASE_SERVICE_ACCOUNT_JSON)
 google-auth==2.*
 # Add back when the database / auth work starts:

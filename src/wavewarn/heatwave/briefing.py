@@ -1,0 +1,404 @@
+"""
+Personal briefing: everything one person needs for one place, in one answer.
+
+Used by GET /me/briefing (the app's "For me" tab) and by monitoring.
+
+It decides the day's MODE from the real numbers, so guidance follows the
+weather instead of repeating one text:
+  heat - heatwave colour above green, or hot hours in this person's day
+  cold - cold-wave colour above green, or cold nights / cold daytime
+  mild - neither
+and builds the steps from what is actually happening (heat, cold, UV, rain,
+wind, air, hot or cold night), filtered for the persona.
+
+Every sentence here is a rule-based fallback; utils/ai_text.py may replace
+the headline and hour lines with AI wording built from the same facts.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, List, Optional
+
+from .personas import AQ_TIER_RANK, LEVEL_RANK, Persona, advice_for, heat_stress_tier
+
+HOT_FEELS_C = 32.0       # an hour this warm (feels-like) counts as hot
+VERY_HOT_FEELS_C = 38.0
+COLD_FEELS_C = 12.0      # an hour this cool (feels-like) counts as cold
+VERY_COLD_FEELS_C = 5.0
+COLD_NIGHT_C = 10.0
+HOT_NIGHT_C = 28.0
+
+EMERGENCY = {"IN": "108 or 112"}
+
+COLD_STEPS = {
+    "yellow": ["Cold nights ahead: wear layers and cover head and feet after dark.",
+               "Keep babies and older people warm at night."],
+    "orange": ["Cold wave: stay indoors in the early morning if you can.",
+               "Cover head, hands and feet when you go out.",
+               "Check on older neighbours.",
+               "Keep a window open a little in any room with a heater."],
+    "red": ["Severe cold wave: avoid going out at night and in the early morning.",
+            "Shivering, numb skin or confusion are danger signs: get warm and get help.",
+            "Wear several layers, a cap and socks, even indoors."],
+}
+
+AIR_WORDS = {
+    # category (either scale) -> (word, what it means, colour key)
+    "good": ("Clean air", "Fine for everyone.", "good"),
+    "satisfactory": ("Fairly clean air", "Fine for most people.", "good"),
+    "moderate": ("Some pollution", "Sensitive people should take it easy outdoors.", "moderate"),
+    "unhealthy_for_sensitive": ("Some pollution", "Children, older people and anyone with asthma should limit long outdoor activity.", "moderate"),
+    "poor": ("Polluted air", "Limit long or hard activity outdoors. A mask (N95) helps.", "poor"),
+    "unhealthy": ("Polluted air", "Limit long or hard activity outdoors. A mask (N95) helps.", "poor"),
+    "very_poor": ("Very polluted air", "Avoid outdoor exercise. Keep windows shut and wear an N95 outside.", "very_poor"),
+    "very_unhealthy": ("Very polluted air", "Avoid outdoor exercise. Keep windows shut and wear an N95 outside.", "very_poor"),
+    "severe": ("Hazardous air", "Stay indoors with windows shut. Go out only if you must, with an N95.", "severe"),
+    "hazardous": ("Hazardous air", "Stay indoors with windows shut. Go out only if you must, with an N95.", "severe"),
+}
+POLLUTANT_WORDS = {
+    "pm25": "fine dust and smoke (PM2.5)",
+    "pm10": "dust (PM10)",
+    "o3": "ozone, worst on sunny afternoons",
+    "no2": "traffic fumes (NO2)",
+}
+
+
+def hour_label(h: int) -> str:
+    return f"{(h % 12) or 12} {'AM' if h < 12 else 'PM'}"
+
+
+def _num(x) -> Optional[float]:
+    return float(x) if isinstance(x, (int, float)) and math.isfinite(x) else None
+
+
+def wind_chill(t: Optional[float], wind_kmh: Optional[float]) -> Optional[float]:
+    """Wind chill (Environment Canada formula) for t <= 10 C and wind > 4.8 km/h."""
+    if t is None:
+        return None
+    if t > 10 or not wind_kmh or wind_kmh <= 4.8:
+        return t
+    v = wind_kmh ** 0.16
+    return round(13.12 + 0.6215 * t - 11.37 * v + 0.3965 * t * v, 1)
+
+
+def feels_like(hour: Dict[str, Any]) -> Optional[float]:
+    w = hour.get("weather") or {}
+    t = _num(w.get("temperature_c"))
+    if t is None:
+        return None
+    if t <= 10:
+        return wind_chill(t, _num(w.get("wind_speed_kmh")))
+    drivers = ((hour.get("risk") or {}).get("drivers") or {})
+    hi = _num(drivers.get("heat_index_c")) or _num(drivers.get("apparent_temperature_c"))
+    return round(max(t, hi), 1) if hi is not None and t >= 26 else t
+
+
+def air_words(aq: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Plain-language air quality: no numbers needed to understand it."""
+    if not aq or aq.get("aqi") is None:
+        return None
+    cat = aq.get("category") or aq.get("tier")
+    word, meaning, key = AIR_WORDS.get(cat, ("Air quality", "", "moderate"))
+    main = POLLUTANT_WORDS.get(aq.get("dominant") or "")
+    return {
+        "label": word,
+        "meaning": meaning,
+        "level": key,  # good | moderate | poor | very_poor | severe
+        "main_pollutant": main,
+        "aqi": aq.get("aqi"),
+        "scale": "India NAQI" if aq.get("standard") == "naqi" else "US AQI",
+    }
+
+
+def _hour_feel(f: Optional[float]) -> str:
+    if f is None:
+        return "unknown"
+    if f >= VERY_HOT_FEELS_C:
+        return "very_hot"
+    if f >= HOT_FEELS_C:
+        return "hot"
+    if f <= VERY_COLD_FEELS_C:
+        return "very_cold"
+    if f <= COLD_FEELS_C:
+        return "cold"
+    return "comfortable"
+
+
+FEEL_WORD = {"very_hot": "Very hot", "hot": "Hot", "comfortable": "Comfortable",
+             "cold": "Cold", "very_cold": "Very cold", "unknown": "—"}
+
+
+def _hour_tip(feel: str, h: Dict[str, Any], persona: Persona, air: Optional[Dict]) -> str:
+    w = h.get("weather") or {}
+    rain = _num(w.get("precipitation_probability_percent")) or 0
+    uv = _num(w.get("uv_index")) or 0
+    day = bool(w.get("is_day", True))
+    if feel == "very_hot":
+        tip = "Avoid the sun; rest in shade and drink water."
+    elif feel == "hot":
+        tip = "Shade and water; keep effort light."
+    elif feel == "very_cold":
+        tip = "Bundle up: layers, cap and gloves."
+    elif feel == "cold":
+        tip = "Wear a warm layer."
+    else:
+        tip = "Good time to be out."
+    if rain >= 60:
+        tip += f" Rain likely ({int(rain)}%)."
+    elif day and uv >= 8 and feel != "very_hot":
+        tip += f" UV {int(round(uv))}: cover up."
+    elif air and air["level"] in ("poor", "very_poor", "severe"):
+        tip += " Air is polluted."
+    return tip
+
+
+def _today_rows(day: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows = []
+    for h in (day or {}).get("hourly") or []:
+        if not isinstance(h.get("hour"), int):
+            continue
+        f = feels_like(h)
+        w = h.get("weather") or {}
+        rows.append({"hour": h["hour"], "h": h, "feels": f,
+                     "temp": _num(w.get("temperature_c")),
+                     "score": _num((h.get("risk") or {}).get("score"))})
+    return rows
+
+
+def decide_mode(
+    hw_day: Dict[str, Any], rows_you: List[Dict[str, Any]], rows_all: List[Dict[str, Any]],
+) -> str:
+    heat_lv = (hw_day.get("alert") or {}).get("level", "green")
+    cold_lv = (hw_day.get("cold_alert") or {}).get("level", "green")
+    if LEVEL_RANK.get(cold_lv, 0) > LEVEL_RANK.get(heat_lv, 0):
+        return "cold"
+    if LEVEL_RANK.get(heat_lv, 0) > 0:
+        return "heat"
+    feels_you = [r["feels"] for r in rows_you if r["feels"] is not None]
+    feels_all = [r["feels"] for r in rows_all if r["feels"] is not None]
+    if feels_you and max(feels_you) >= HOT_FEELS_C:
+        return "heat"
+    if feels_all and (min(feels_all) <= VERY_COLD_FEELS_C
+                      or (feels_you and min(feels_you) <= COLD_FEELS_C)):
+        return "cold"
+    return "mild"
+
+
+def _steps(mode: str, persona: Persona, *, heat_lv: str, cold_lv: str,
+           rows_you: List[Dict], tmin: Optional[float], tmax: Optional[float],
+           air: Optional[Dict], uv_max: float, rain_max: float, wind_max: float,
+           cc: Optional[str]) -> List[str]:
+    steps: List[str] = []
+    p = persona.id
+    hot_hours = [r["hour"] for r in rows_you if r["feels"] is not None and r["feels"] >= HOT_FEELS_C]
+    cold_hours = [r["hour"] for r in rows_you if r["feels"] is not None and r["feels"] <= COLD_FEELS_C]
+
+    if mode == "heat":
+        if LEVEL_RANK.get(heat_lv, 0) > 0:
+            steps.extend(s.strip().rstrip(".") + "." for s in
+                         advice_for(persona, heat_lv, cc).split(". ")
+                         if len(s.split()) >= 4 and "emergency" not in s.lower())
+        elif hot_hours:
+            span = f"{hour_label(min(hot_hours))} to {hour_label(max(hot_hours) + 1)}"
+            steps.append(f"It feels {'very ' if any((r['feels'] or 0) >= VERY_HOT_FEELS_C for r in rows_you) else ''}hot from {span}: plan hard tasks outside those hours.")
+            steps.append("Drink water before you feel thirsty.")
+            if p == "outdoor_worker":
+                steps.append("Take 10 minutes in shade every hour.")
+            elif p == "older_adult":
+                steps.append("Stay in the coolest room in the afternoon.")
+            elif p == "student":
+                steps.append("Carry water and a cap; play in the morning or evening.")
+            elif p == "commuter":
+                steps.append("Cover your head on the way and avoid waiting in the sun.")
+        if tmin is not None and tmin >= HOT_NIGHT_C:
+            steps.append(f"Night stays warm ({tmin:.0f}°): use a fan and open windows once it is cooler outside.")
+    elif mode == "cold":
+        if LEVEL_RANK.get(cold_lv, 0) > 0:
+            steps.extend(COLD_STEPS[cold_lv])
+        else:
+            if cold_hours:
+                steps.append(f"Cold in your {persona.exposure_label} (from {hour_label(min(cold_hours))}): wear layers and cover head and hands.")
+            if tmin is not None and tmin <= COLD_NIGHT_C:
+                steps.append(f"Night drops to {tmin:.0f}°: keep warm bedding ready.")
+        if p == "older_adult":
+            steps.append("Older bodies lose heat fast: keep the room warm and eat hot meals.")
+        elif p == "outdoor_worker":
+            steps.append("Start work after the early-morning cold; keep a dry layer to change into.")
+        elif p == "student":
+            steps.append("Wear a sweater and socks for the morning trip.")
+        elif p == "commuter":
+            steps.append("Morning and evening trips are the coldest: cover ears and hands on a two-wheeler.")
+        steps.append("Never sleep with a coal or wood heater burning in a closed room.")
+    else:
+        if tmax is not None:
+            steps.append(f"Pleasant day, up to {tmax:.0f}°. No heat or cold steps needed.")
+        steps.append("Drink water through the day.")
+
+    if uv_max >= 8 and mode != "cold":
+        steps.append(f"UV reaches {uv_max:.0f} around midday: sunscreen, cap or umbrella.")
+    if rain_max >= 60:
+        steps.append(f"Rain likely ({rain_max:.0f}%): carry an umbrella.")
+    if wind_max >= 30:
+        steps.append(f"Strong wind (up to {wind_max:.0f} km/h): secure loose items.")
+    if air and air["level"] in ("poor", "very_poor", "severe"):
+        sens = AQ_TIER_RANK.get(persona.aq_min_tier, 3) <= 2
+        steps.append(air["meaning"] if not sens else
+                     "Polluted air: keep outdoor time short and wear an N95 outside.")
+    seen, out = set(), []
+    for s in steps:
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out[:6]
+
+
+def _headline(mode: str, persona: Persona, *, tmax, tmin, rows_you, air, heat_lv, cold_lv,
+              rain_max) -> str:
+    you = persona.exposure_label
+    if mode == "heat":
+        peak = max((r for r in rows_you if r["feels"] is not None), key=lambda r: r["feels"], default=None)
+        if LEVEL_RANK.get(heat_lv, 0) > 0:
+            first = f"{heat_lv.capitalize()} heatwave day"
+        else:
+            first = "Hot day"
+        peak_txt = f", feels like {peak['feels']:.0f}° around {hour_label(peak['hour'])}" if peak else ""
+        return f"{first}{peak_txt}. Plan your {you} around the heat."
+    if mode == "cold":
+        low = f", down to {tmin:.0f}° at night" if tmin is not None else ""
+        first = f"{cold_lv.capitalize()} cold-wave day" if LEVEL_RANK.get(cold_lv, 0) > 0 else "Cold day"
+        return f"{first}{low}. Dress warm for your {you}."
+    parts = [f"Comfortable day, {tmin:.0f}° to {tmax:.0f}°" if tmin is not None and tmax is not None
+             else "Comfortable day"]
+    if rain_max >= 60:
+        parts.append("rain likely")
+    if air and air["level"] in ("poor", "very_poor", "severe"):
+        parts.append(air["label"].lower())
+    return ", ".join(parts) + "."
+
+
+def build(
+    *, persona: Persona, heatwave: Dict[str, Any], forecast: Dict[str, Any],
+    today: Optional[str], country_code: Optional[str], alerts: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    hw_days = heatwave.get("daily") or []
+    fc_days = forecast.get("days") or []
+    if today is None and fc_days:
+        today = fc_days[0].get("date")
+    hw_by = {d.get("date"): d for d in hw_days}
+    fc_today = next((d for d in fc_days if d.get("date") == today), fc_days[0] if fc_days else None)
+    hw_today = hw_by.get(today) or (hw_days[0] if hw_days else {})
+
+    rows_all = _today_rows(fc_today)
+    rows_you = [r for r in rows_all if persona.in_exposure(r["hour"])]
+    daily = (fc_today or {}).get("daily") or {}
+    tmax = _num(daily.get("max_temperature_c"))
+    tmin = _num(daily.get("min_temperature_c"))
+    air = air_words(daily.get("air_quality"))
+    weather = [r["h"].get("weather") or {} for r in rows_all]
+    uv_max = max((_num(w.get("uv_index")) or 0 for w in weather), default=0)
+    rain_max = max((_num(w.get("precipitation_probability_percent")) or 0 for w in weather), default=0)
+    wind_max = max((_num(w.get("wind_speed_kmh")) or 0 for w in weather), default=0)
+    heat_lv = (hw_today.get("alert") or {}).get("level", "green")
+    cold_lv = (hw_today.get("cold_alert") or {}).get("level", "green")
+    if heat_lv not in LEVEL_RANK:
+        heat_lv = "green"
+    if cold_lv not in LEVEL_RANK:
+        cold_lv = "green"
+
+    mode = decide_mode(hw_today, rows_you, rows_all)
+    level = {"heat": heat_lv, "cold": cold_lv}.get(mode, "green")
+    steps = _steps(mode, persona, heat_lv=heat_lv, cold_lv=cold_lv, rows_you=rows_you,
+                   tmin=tmin, tmax=tmax, air=air, uv_max=uv_max, rain_max=rain_max,
+                   wind_max=wind_max, cc=country_code)
+    headline = _headline(mode, persona, tmax=tmax, tmin=tmin, rows_you=rows_you, air=air,
+                         heat_lv=heat_lv, cold_lv=cold_lv, rain_max=rain_max)
+
+    # Best hours to be out: most comfortable feels-like between 6 AM and 9 PM.
+    def comfort(r):
+        return abs((r["feels"] if r["feels"] is not None else 99) - 24)
+    candidates = [r for r in rows_all if 6 <= r["hour"] < 21 and r["feels"] is not None]
+    best = sorted(sorted(candidates, key=comfort)[:3], key=lambda r: r["hour"])
+
+    hours = []
+    for r in rows_all:
+        h = r["h"]
+        w = h.get("weather") or {}
+        hair = air_words(h.get("air_quality"))
+        feel = _hour_feel(r["feels"])
+        hours.append({
+            "hour": r["hour"],
+            "label": hour_label(r["hour"]),
+            "yours": persona.in_exposure(r["hour"]),
+            "temperature_c": r["temp"],
+            "feels_like_c": r["feels"],
+            "feel": feel,
+            "feel_label": FEEL_WORD[feel],
+            "condition": w.get("condition"),
+            "condition_label": w.get("condition_label"),
+            "is_day": w.get("is_day"),
+            "rain_percent": _num(w.get("precipitation_probability_percent")),
+            "uv_index": _num(w.get("uv_index")),
+            "air": hair,
+            "heat_stress": heat_stress_tier(r["score"]) if r["score"] is not None else None,
+            "tip": _hour_tip(feel, h, persona, hair),
+        })
+
+    days = []
+    for d in fc_days[:10]:
+        dd = d.get("daily") or {}
+        hd = hw_by.get(d.get("date")) or {}
+        hl = (hd.get("alert") or {}).get("level", "green")
+        cl = (hd.get("cold_alert") or {}).get("level", "green")
+        d_rows = _today_rows(d)
+        d_you = [r for r in d_rows if persona.in_exposure(r["hour"])]
+        d_mode = decide_mode(hd, d_you, d_rows) if d_rows else (
+            "heat" if LEVEL_RANK.get(hl, 0) else "cold" if LEVEL_RANK.get(cl, 0) else "mild")
+        dmax, dmin = _num(dd.get("max_temperature_c")), _num(dd.get("min_temperature_c"))
+        dair = air_words(dd.get("air_quality"))
+        if d_mode == "heat":
+            line = (f"{hl.capitalize()} heatwave" if LEVEL_RANK.get(hl, 0) else "Hot") + \
+                   (f", high {dmax:.0f}°" if dmax is not None else "")
+        elif d_mode == "cold":
+            line = (f"{cl.capitalize()} cold wave" if LEVEL_RANK.get(cl, 0) else "Cold") + \
+                   (f", low {dmin:.0f}°" if dmin is not None else "")
+        else:
+            line = "Comfortable"
+        if dair and dair["level"] in ("poor", "very_poor", "severe"):
+            line += f"; {dair['label'].lower()}"
+        days.append({
+            "date": d.get("date"),
+            "mode": d_mode,
+            "heat_level": hl if hl in LEVEL_RANK else "green",
+            "cold_level": cl if cl in LEVEL_RANK else "green",
+            "max_c": dmax,
+            "min_c": dmin,
+            "air": dair,
+            "line": line,
+            "for_you": (LEVEL_RANK.get(hl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)
+                        or LEVEL_RANK.get(cl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)),
+        })
+
+    now_row = None
+    return {
+        "persona": {"id": persona.id, "label": persona.label,
+                    "exposure_label": persona.exposure_label,
+                    "exposure_hours": [list(w) for w in persona.exposure_hours]},
+        "date": today,
+        "mode": mode,  # heat | cold | mild
+        "level": level,
+        "headline": headline,
+        "headline_source": "rules",
+        "steps": steps,
+        "emergency": (f"Dizziness, confusion, fainting or very cold, numb skin is an emergency: "
+                      f"call {EMERGENCY.get((country_code or '').upper(), 'your local emergency number')}.")
+        if mode != "mild" else None,
+        "today": {"max_c": tmax, "min_c": tmin, "uv_max": uv_max or None,
+                  "rain_max_percent": rain_max or None, "air": air},
+        "best_hours": [{"hour": r["hour"], "label": hour_label(r["hour"]),
+                        "feels_like_c": r["feels"]} for r in best],
+        "hours": hours,
+        "days": days,
+        "alerts": alerts,
+        "now": now_row,
+    }
