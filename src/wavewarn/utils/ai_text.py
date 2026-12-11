@@ -94,7 +94,7 @@ def _model(name: str) -> str:
     if name == "claude":
         return os.getenv("ANTHROPIC_MODEL", "claude-opus-5-5")
     if name == "gemini":
-        return os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        return os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     return os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 
 
