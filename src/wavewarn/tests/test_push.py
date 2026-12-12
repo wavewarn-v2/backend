@@ -187,9 +187,9 @@ def test_place_roles_choose_alerts():
                            {"lat": 1, "lon": 1}])
     assert [p["role"] for p in places] == ["work", None, None]
     w = push_runner.wanted
-    assert w(None, "heat_stress") and w("here", "warm_night")
+    assert w(None, "heat_stress") and w("here", "heatwave") and not w("here", "air_quality")
     assert w("work", "heat_stress") and not w("work", "warm_night")
-    assert w("home", "warm_night") and not w("home", "heat_stress")
+    assert w("home", "warm_night") and w("home", "heat_stress")
     assert w("saved", "heatwave") and not w("saved", "air_quality")
 
 

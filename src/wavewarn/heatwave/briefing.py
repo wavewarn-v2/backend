@@ -24,6 +24,8 @@ from .personas import AQ_TIER_RANK, LEVEL_RANK, Persona, advice_for, heat_stress
 
 HOT_FEELS_C = 32.0       # an hour this warm (feels-like) counts as hot
 VERY_HOT_FEELS_C = 38.0
+WARM_FEELS_C = 28.0      # 28-32 feels warm, not "comfortable"
+COOL_FEELS_C = 18.0      # 12-18 feels cool
 COLD_FEELS_C = 12.0      # an hour this cool (feels-like) counts as cold
 VERY_COLD_FEELS_C = 5.0
 COLD_NIGHT_C = 10.0
@@ -62,6 +64,17 @@ POLLUTANT_WORDS = {
     "o3": "ozone, worst on sunny afternoons",
     "no2": "traffic fumes (NO2)",
 }
+
+
+def mild_word(tmax: Optional[float]) -> str:
+    """How a day with no heat or cold warning feels, from its high."""
+    if tmax is None:
+        return "Pleasant"
+    if tmax >= WARM_FEELS_C:
+        return "Warm"
+    if tmax < 20:
+        return "Cool"
+    return "Pleasant"
 
 
 def hour_label(h: int) -> str:
@@ -122,10 +135,15 @@ def _hour_feel(f: Optional[float]) -> str:
         return "very_cold"
     if f <= COLD_FEELS_C:
         return "cold"
+    if f >= WARM_FEELS_C:
+        return "warm"
+    if f < COOL_FEELS_C:
+        return "cool"
     return "comfortable"
 
 
-FEEL_WORD = {"very_hot": "Very hot", "hot": "Hot", "comfortable": "Comfortable",
+FEEL_WORD = {"very_hot": "Very hot", "hot": "Hot", "warm": "Warm", "comfortable": "Pleasant",
+             "cool": "Cool",
              "cold": "Cold", "very_cold": "Very cold", "unknown": "—"}
 
 
@@ -142,6 +160,10 @@ def _hour_tip(feel: str, h: Dict[str, Any], persona: Persona, air: Optional[Dict
         tip = "Bundle up: layers, cap and gloves."
     elif feel == "cold":
         tip = "Wear a warm layer."
+    elif feel == "warm":
+        tip = "Warm: drink water and take breaks in shade."
+    elif feel == "cool":
+        tip = "Cool: a light jacket helps."
     else:
         tip = "Good time to be out."
     if rain >= 60:
@@ -232,7 +254,13 @@ def _steps(mode: str, persona: Persona, *, heat_lv: str, cold_lv: str,
         steps.append("Never sleep with a coal or wood heater burning in a closed room.")
     else:
         if tmax is not None:
-            steps.append(f"Pleasant day, up to {tmax:.0f}°. No heat or cold steps needed.")
+            word = mild_word(tmax)
+            if word == "Warm":
+                steps.append(f"Warm afternoon, up to {tmax:.0f}°: keep water with you and take shade breaks.")
+            elif word == "Cool":
+                steps.append(f"Cool day, up to {tmax:.0f}°: a light jacket for morning and evening.")
+            else:
+                steps.append(f"Pleasant day, up to {tmax:.0f}°. No heat or cold steps needed.")
         steps.append("Drink water through the day.")
 
     if uv_max >= 8 and mode != "cold":
@@ -268,7 +296,7 @@ def _headline(mode: str, persona: Persona, *, tmax, tmin, rows_you, air, heat_lv
         low = f", down to {tmin:.0f}° at night" if tmin is not None else ""
         first = f"{cold_lv.capitalize()} cold-wave day" if LEVEL_RANK.get(cold_lv, 0) > 0 else "Cold day"
         return f"{first}{low}. Dress warm for your {you}."
-    when = "Comfortable evening" if late else "Comfortable day"
+    when = f"{mild_word(tmax)} {'evening' if late else 'day'}"
     parts = [f"{when}, {tmin:.0f}° to {tmax:.0f}°" if tmin is not None and tmax is not None
              else when]
     if rain_max >= 60:
@@ -365,7 +393,7 @@ def build(
             line = (f"{cl.capitalize()} cold wave" if LEVEL_RANK.get(cl, 0) else "Cold") + \
                    (f", low {dmin:.0f}°" if dmin is not None else "")
         else:
-            line = "Comfortable"
+            line = mild_word(dmax)
         if dair and dair["level"] in ("poor", "very_poor", "severe"):
             line += f"; {dair['label'].lower()}"
         days.append({

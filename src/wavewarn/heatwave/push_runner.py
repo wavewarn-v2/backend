@@ -24,13 +24,15 @@ _run_lock = threading.Lock()
 last_run: Dict[str, Any] = {}
 
 
-# Monitoring follows the person, not just the map: where they are now gets
-# everything; home gets day-wide and night alerts; work (or school, or the
+# Monitoring follows the person, not just the map: the home city gets
+# everything for the person's profile; outside it, where they are now gets only
+# heatwave, cold-wave and official warnings; home gets day-wide and night alerts; work (or school, or the
 # route) gets the alerts for their exposure hours; other saved places only
 # the big ones.
 ROLE_KINDS = {
-    "here": None,  # all kinds
-    "home": {"official", "heatwave", "cold_wave", "warm_night", "air_quality"},
+    # Away from the home city: only the big warnings where the person is.
+    "here": {"official", "heatwave", "cold_wave"},
+    "home": None,  # all kinds
     "work": {"official", "heatwave", "cold_wave", "heat_stress", "air_quality"},
     "saved": {"official", "heatwave", "cold_wave"},
 }
