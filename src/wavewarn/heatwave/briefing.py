@@ -18,7 +18,7 @@ the headline and hour lines with AI wording built from the same facts.
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .personas import AQ_TIER_RANK, LEVEL_RANK, Persona, advice_for, heat_stress_tier
 
@@ -306,6 +306,27 @@ def _headline(mode: str, persona: Persona, *, tmax, tmin, rows_you, air, heat_lv
     return ", ".join(parts) + "."
 
 
+WET = ("thunderstorm", "rain", "showers", "drizzle", "snow")
+
+
+def day_condition(rows: List[Dict[str, Any]]) -> Tuple[Optional[str], Optional[str]]:
+    """One weather type for a day: rain/storm if it shows up for 2+ daytime
+    hours, otherwise the most common daytime sky."""
+    day = [(r["h"].get("weather") or {}) for r in rows if 8 <= r["hour"] <= 18] or \
+          [(r["h"].get("weather") or {}) for r in rows]
+    conds = [(w.get("condition"), w.get("condition_label")) for w in day if w.get("condition")]
+    if not conds:
+        return None, None
+    for wet in WET:
+        hits = [c for c in conds if c[0] == wet]
+        if len(hits) >= 2:
+            return hits[0]
+    counts: Dict[Tuple[str, str], int] = {}
+    for c in conds:
+        counts[c] = counts.get(c, 0) + 1
+    return max(counts, key=lambda c: counts[c])
+
+
 def build(
     *, persona: Persona, heatwave: Dict[str, Any], forecast: Dict[str, Any],
     today: Optional[str], country_code: Optional[str], alerts: List[Dict[str, Any]],
@@ -386,6 +407,10 @@ def build(
             "heat" if LEVEL_RANK.get(hl, 0) else "cold" if LEVEL_RANK.get(cl, 0) else "mild")
         dmax, dmin = _num(dd.get("max_temperature_c")), _num(dd.get("min_temperature_c"))
         dair = air_words(dd.get("air_quality"))
+        cond, cond_label = day_condition(d_rows)
+        d_rain = [_num((r["h"].get("weather") or {}).get("precipitation_probability_percent"))
+                  for r in d_rows]
+        d_rain = [x for x in d_rain if x is not None]
         if d_mode == "heat":
             line = (f"{hl.capitalize()} heatwave" if LEVEL_RANK.get(hl, 0) else "Hot") + \
                    (f", high {dmax:.0f}°" if dmax is not None else "")
@@ -404,6 +429,9 @@ def build(
             "max_c": dmax,
             "min_c": dmin,
             "air": dair,
+            "condition": cond,
+            "condition_label": cond_label,
+            "rain_max_percent": max(d_rain) if d_rain else None,
             "line": line,
             "for_you": (LEVEL_RANK.get(hl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)
                         or LEVEL_RANK.get(cl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)),

@@ -228,3 +228,14 @@ def test_status_shows_last_error_without_key(monkeypatch):
     ai_text.one_liner({"z": 1}, "rule")
     err = ai_text.status()["providers"]["gemini"]["last_error"]
     assert "404" in err and "secret-gem-key" not in err
+
+
+def test_day_condition_prefers_rain_then_most_common():
+    from wavewarn.heatwave.briefing import day_condition
+
+    def row(h, c):
+        return {"hour": h, "h": {"weather": {"condition": c, "condition_label": c.title()}}}
+
+    assert day_condition([row(9, "clear"), row(10, "rain"), row(11, "rain"), row(12, "clear")])[0] == "rain"
+    assert day_condition([row(9, "clear"), row(10, "cloudy"), row(11, "cloudy")])[0] == "cloudy"
+    assert day_condition([]) == (None, None)
