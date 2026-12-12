@@ -30,7 +30,7 @@ from .personas import (
 )
 
 LEVEL_LABEL = {"yellow": "Yellow", "orange": "Orange", "red": "Red"}
-KIND_ORDER = {"official": 0, "heatwave": 1, "cold_wave": 2, "heat_stress": 3,
+KIND_ORDER = {"official": 0, "heatwave": 1, "cold_wave": 2, "personal_heat": 3, "heat_stress": 3,
               "warm_night": 4, "air_quality": 5}
 OFFICIAL_SEVERITY_LEVEL = {"Extreme": "red", "Severe": "orange", "Moderate": "yellow"}
 # Heat stress and air quality only look at today and tomorrow: further out
@@ -161,6 +161,34 @@ def _heat_stress_alerts(
     return out
 
 
+def _personal_alerts(
+    days: List[Dict[str, Any]], limit_c: float, persona: Persona, key: str,
+    today: Optional[str], country: Optional[str],
+) -> List[Alert]:
+    """Today and tomorrow: hours when it feels hotter than this person's own limit."""
+    from .briefing import feels_like  # local import: briefing does not import us
+
+    out = []
+    for day in days[:SHORT_HORIZON_DAYS]:
+        date = day.get("date")
+        hours = [(h["hour"], feels_like(h)) for h in day.get("hourly") or []
+                 if isinstance(h.get("hour"), int) and 6 <= h["hour"] < 21]
+        over = [(hr, f) for hr, f in hours if f is not None and f >= limit_c]
+        if not over:
+            continue
+        peak_hour, peak = max(over, key=lambda x: x[1])
+        by = peak - limit_c
+        level = "red" if by >= 5 else "orange" if by >= 2 else "yellow"
+        span = f"{_hour_label(min(hr for hr, _ in over))} to {_hour_label(max(hr for hr, _ in over) + 1)}"
+        title = f"Above your heat limit {_day_label(date, today)}"
+        body = (f"It will feel like up to {peak:.0f}° around {_hour_label(peak_hour)}; "
+                f"your limit is {limit_c:.0f}°. Avoid being out {span}. "
+                f"{advice_for(persona, level, country)}")
+        out.append(Alert(f"{key}|personal|{date}|{round(limit_c)}|{level}", "personal_heat",
+                         level, date, title, body, "normal"))
+    return out
+
+
 def _warm_night_alerts(
     heatwave: Dict[str, Any], persona: Persona, key: str,
     horizon_dates: List[str], today: Optional[str],
@@ -283,6 +311,7 @@ def evaluate(
     horizon_days: int = 3,
     today: Optional[str] = None,
     country_code: Optional[str] = None,
+    heat_limit_c: Optional[float] = None,
 ) -> Dict[str, Any]:
     key = _place_key(latitude, longitude)
     all_daily = heatwave.get("daily") or []
@@ -304,6 +333,11 @@ def evaluate(
     cw = _cold_wave_alert(daily, persona, key, today)
     if cw:
         alerts.append(cw)
+    if heat_limit_c is not None:
+        mine = _personal_alerts(days, heat_limit_c, persona, key, today, country_code)
+        mine = [a for a in mine if a.date not in covered]
+        alerts += mine
+        covered = covered | {a.date for a in mine}
     alerts += _heat_stress_alerts(days, persona, key, today, covered, country_code)
     alerts += _warm_night_alerts(heatwave, persona, key, horizon_dates, today)
     alerts += _air_quality_alerts(days, persona, key, today)

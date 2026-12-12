@@ -246,6 +246,40 @@ def one_liner(facts: Dict[str, Any], fallback: str) -> Tuple[str, str]:
     return fallback, "rules"
 
 
+WAIT_S = float(os.getenv("AI_WAIT_SECONDS", "2.5"))
+_inflight: Dict[str, threading.Thread] = {}
+
+
+def one_liner_quick(facts: Dict[str, Any], fallback: str, wait_s: Optional[float] = None) -> Tuple[str, str]:
+    """Like one_liner, but never makes the app wait long.
+
+    A cached line comes back at once. Otherwise the AI is asked in the
+    background; if it answers within wait_s the line is used, else the rules
+    line is returned now and the AI line is ready (cached) for the next call.
+    """
+    if not enabled():
+        return fallback, "rules"
+    blob = json.dumps(facts, sort_keys=True, ensure_ascii=False)
+    ck = hashlib.sha256(blob.encode()).hexdigest()
+    hit = _cache.get(ck)
+    if hit:
+        return hit
+    with _lock:
+        t = _inflight.get(ck)
+        if t is None or not t.is_alive():
+            def run() -> None:
+                try:
+                    one_liner(facts, fallback)
+                finally:
+                    with _lock:
+                        _inflight.pop(ck, None)
+            t = threading.Thread(target=run, daemon=True)
+            _inflight[ck] = t
+            t.start()
+    t.join(WAIT_S if wait_s is None else wait_s)
+    return _cache.get(ck) or (fallback, "rules")
+
+
 def reset_for_tests() -> None:
     _cache._data.clear()
     _rest_until.clear()

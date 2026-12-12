@@ -250,3 +250,18 @@ def test_heat_explain_words():
     assert "Not a heatwave: 2° above the normal 38°" in heat_explain(no, 39.0)["explain"]
     assert "40° heatwave line" in heat_explain(no, 39.0)["explain"]
     assert heat_explain({}, None)["status"] == "unknown"
+
+
+def test_ai_quick_does_not_wait_for_slow_provider(monkeypatch):
+    import time as _t
+    ai_text.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("AI_PROVIDERS", "claude")
+
+    def slow(p):
+        _t.sleep(0.3)
+        return "Slow but good line."
+    _providers(monkeypatch, claude=slow)
+    assert ai_text.one_liner_quick({"q": 1}, "rule", wait_s=0.01) == ("rule", "rules")
+    _t.sleep(0.5)
+    assert ai_text.one_liner_quick({"q": 1}, "rule", wait_s=0.01) == ("Slow but good line.", "claude")

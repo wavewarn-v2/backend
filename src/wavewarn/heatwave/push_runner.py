@@ -31,9 +31,9 @@ last_run: Dict[str, Any] = {}
 # the big ones.
 ROLE_KINDS = {
     # Away from the home city: only the big warnings where the person is.
-    "here": {"official", "heatwave", "cold_wave"},
+    "here": {"official", "heatwave", "cold_wave", "personal_heat"},
     "home": None,  # all kinds
-    "work": {"official", "heatwave", "cold_wave", "heat_stress", "air_quality"},
+    "work": {"official", "heatwave", "cold_wave", "personal_heat", "heat_stress", "air_quality"},
     "saved": {"official", "heatwave", "cold_wave"},
 }
 
@@ -57,10 +57,12 @@ def is_quiet(utc_offset_min: Optional[int], now_utc: datetime) -> bool:
     return local.hour >= QUIET_START or local.hour < QUIET_END
 
 
-def _default_check(lat: float, lon: float, persona: str, cc: Optional[str]) -> Dict[str, Any]:
+def _default_check(lat: float, lon: float, persona: str, cc: Optional[str],
+                   heat_limit_c: Optional[float] = None) -> Dict[str, Any]:
     from ..routes.alerts import check_alerts
 
-    return check_alerts(latitude=lat, longitude=lon, persona=persona, country_code=cc, days=3)
+    return check_alerts(latitude=lat, longitude=lon, persona=persona, country_code=cc, days=3,
+                        heat_limit_c=heat_limit_c)
 
 
 def run_once(
@@ -85,13 +87,15 @@ def run_once(
             seen = push_store.sent_ids(token)
             drop = False
             for place in dev.get("places") or []:
+                limit = place.get("heat_limit_c")
                 key = (round(place["lat"], 2), round(place["lon"], 2), persona,
-                       place.get("country_code"))
+                       place.get("country_code"), limit)
                 if key not in cache:
                     summary["places"] += 1
                     try:
-                        cache[key] = check(place["lat"], place["lon"], persona,
-                                           place.get("country_code"))
+                        args = (place["lat"], place["lon"], persona, place.get("country_code"))
+                        cache[key] = (check(*args, heat_limit_c=limit) if limit is not None
+                                      else check(*args))
                     except Exception:
                         cache[key] = None
                         summary["errors"] += 1

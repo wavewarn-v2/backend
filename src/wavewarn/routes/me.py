@@ -15,6 +15,8 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ..heatwave import briefing
 from ..heatwave.alert_engine import evaluate
+from ..heatwave import climatology
+from ..heatwave.heat_profile import compute_limit, home_climate, parse_health
 from ..heatwave.personas import PERSONAS, get_persona
 from ..utils import ai_text
 from .alerts import fetch_inputs
@@ -46,6 +48,8 @@ def ai_facts(b: Dict[str, Any], latitude: float, longitude: float) -> Dict[str, 
         "uv_max": _r(today.get("uv_max")),
         "rain_chance_max_percent": _r(today.get("rain_max_percent")),
         "rule_based_line": b["headline"],
+        "their_heat_limit_feels_like_c": (b.get("heat_limit") or {}).get("limit_c"),
+        "their_day_plan": (b.get("you") or {}).get("text"),
     }
 
 
@@ -60,6 +64,14 @@ def me_briefing(
     persona: str = Query("general", description=f"One of: {', '.join(PERSONAS)}"),
     country_code: Optional[str] = Query(None, description="ISO-2 country code"),
     ai: bool = Query(True, description="Let AI word the headline (rules are the backup)"),
+    age: Optional[str] = Query(None, description="child | adult | middle | older"),
+    health: Optional[str] = Query(None, description="comma list: heart,bp,diabetes,kidney,lung,pregnant,medicines"),
+    routine: Optional[str] = Query(None, description="outdoor | commute | indoor | student"),
+    cooling: Optional[str] = Query(None, description="ac | cooler | fan | none"),
+    tolerance: Optional[str] = Query(None, description="low | average | high"),
+    home_summer_high_c: Optional[float] = Query(None, ge=-30, le=60),
+    home_month_high_c: Optional[float] = Query(None, ge=-40, le=60),
+    days_here: Optional[int] = Query(None, ge=0, le=100000, description="days since arriving; leave out if you live here"),
 ) -> Dict[str, Any]:
     p = (persona or "").strip().lower()
     if p not in PERSONAS:
@@ -71,12 +83,24 @@ def me_briefing(
         persona=per, heatwave=heatwave, forecast=forecast, latitude=latitude,
         longitude=longitude, horizon_days=3, today=today, country_code=cc,
     )
+    profile = dict(age=age, health=parse_health(health), routine=routine, cooling=cooling,
+                   tolerance=tolerance, home_summer_high_c=home_summer_high_c,
+                   home_month_high_c=home_month_high_c)
+
+    def limit_for_day(i: int, high: Optional[float]):
+        return compute_limit(**profile, place_high_c=high,
+                             days_here=None if days_here is None else days_here + i)
+
+    hw_today = next((d for d in heatwave.get("daily") or [] if d.get("date") == today), None) \
+        or ((heatwave.get("daily") or [{}])[0])
+    limit = limit_for_day(0, hw_today.get("max_temperature_c"))
     b = briefing.build(
         persona=per, heatwave=heatwave, forecast=forecast, today=today,
         country_code=cc, alerts=checked.get("alerts") or [],
+        limit=limit, limit_for_day=limit_for_day,
     )
     if ai:
-        line, source = ai_text.one_liner(ai_facts(b, latitude, longitude), b["headline"])
+        line, source = ai_text.one_liner_quick(ai_facts(b, latitude, longitude), b["headline"])
         b["rules_headline"] = b["headline"]
         b["headline"], b["headline_source"] = line, source
     b["location"] = {"latitude": latitude, "longitude": longitude, "country_code": cc}
@@ -88,3 +112,29 @@ def me_briefing(
 @router.get("/ai-status", response_model=dict)
 def me_ai_status() -> Dict[str, Any]:
     return ai_text.status()
+
+
+@router.get("/heat-profile", response_model=dict)
+def me_heat_profile(
+    home_latitude: Optional[float] = Query(None, ge=-90, le=90),
+    home_longitude: Optional[float] = Query(None, ge=-180, le=180),
+    age: Optional[str] = None,
+    health: Optional[str] = None,
+    routine: Optional[str] = None,
+    cooling: Optional[str] = None,
+    tolerance: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Home town climate (what heat the person is used to) and the personal
+    heat limit those answers give, with the reasons. Called once when the
+    person sets up or edits their profile; the app keeps the home numbers
+    and sends them with /me/briefing."""
+    home = None
+    if home_latitude is not None and home_longitude is not None:
+        try:
+            home = home_climate(climatology.get_normals(home_latitude, home_longitude))
+        except Exception:
+            home = None
+    lim = compute_limit(age=age, health=parse_health(health), routine=routine,
+                        cooling=cooling, tolerance=tolerance,
+                        home_summer_high_c=(home or {}).get("summer_high_c"))
+    return {"home": home, "heat_limit": lim.to_dict()}

@@ -198,3 +198,21 @@ def test_exposure_hours_and_limit():
     nine = next(h for h in ex["hours"] if h["hour"] == 9)
     assert nine["above_limit"] and nine["tier"] == "high"
     assert not any(h["above_limit"] for h in ex["hours"] if h["hour"] != 9)
+
+
+def test_personal_limit_alert_differs_by_person():
+    def hour(h, t):
+        return {"hour": h, "weather": {"temperature_c": t}, "risk": {"score": 10,
+                "drivers": {"heat_index_c": t}}}
+    temps = [28] * 24
+    for h in range(11, 16):
+        temps[h] = 36
+    fc = {"days": [{"date": "2026-05-01", "hourly": [hour(h, t) for h, t in enumerate(temps)],
+                    "daily": {"air_quality": {"tier": "good", "aqi": 30}}}]}
+    kw = dict(persona=get_persona("general"), forecast=fc, latitude=1, longitude=2,
+              today="2026-05-01", heatwave={"daily": [_day("2026-05-01", "green", 36)]})
+    tough = alert_engine.evaluate(heat_limit_c=40, **kw)
+    fragile = alert_engine.evaluate(heat_limit_c=33, **kw)
+    assert tough["alerts"] == []
+    a = fragile["alerts"][0]
+    assert a["kind"] == "personal_heat" and "limit is 33°" in a["body"] and "11 AM to 4 PM" in a["body"]

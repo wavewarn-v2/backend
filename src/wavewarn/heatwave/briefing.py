@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
+from .heat_profile import HeatLimit
 from .personas import AQ_TIER_RANK, LEVEL_RANK, Persona, advice_for, heat_stress_tier
 
 HOT_FEELS_C = 32.0       # an hour this warm (feels-like) counts as hot
@@ -375,10 +376,96 @@ def heat_explain(hd: Dict[str, Any], dmax: Optional[float]) -> Dict[str, Any]:
     }
 
 
+WAKING = (6, 21)  # hours people plan their day around
+
+
+def _span(a: int, b: int) -> str:
+    """a..b inclusive start hours -> '11 AM-4 PM' (end is the hour after b)."""
+    return f"{hour_label(a)}–{hour_label((b + 1) % 24)}"
+
+
+def day_plan(rows: List[Dict[str, Any]], limit: Optional[HeatLimit]) -> Optional[Dict[str, Any]]:
+    """Split the waking hours into fine / take care / avoid for this person.
+
+    Returns segments plus a plain sentence such as
+    'Fine until 11 AM · Avoid 11 AM–4 PM · Fine after 5 PM'.
+    """
+    if limit is None:
+        return None
+    awake = [r for r in rows if WAKING[0] <= r["hour"] < WAKING[1] and r["feels"] is not None]
+    feels_all = [r for r in rows if r["feels"] is not None]
+    peak = max(feels_all, key=lambda r: r["feels"]) if feels_all else None
+
+    def kind(f: float) -> str:
+        return "avoid" if f >= limit.limit_c else "care" if f >= limit.caution_c else "ok"
+
+    segs: List[Dict[str, Any]] = []
+    for r in awake:
+        k = kind(r["feels"])
+        if segs and segs[-1]["kind"] == k and segs[-1]["to"] == r["hour"] - 1:
+            segs[-1]["to"] = r["hour"]
+            segs[-1]["max_feels_c"] = max(segs[-1]["max_feels_c"], r["feels"])
+        else:
+            segs.append({"kind": k, "from": r["hour"], "to": r["hour"], "max_feels_c": r["feels"]})
+    # A single 'take care' hour next to an 'avoid' stretch only clutters the
+    # sentence: fold it into the avoid stretch (the safer side).
+    for i, sg in enumerate(segs):
+        if sg["kind"] == "care" and sg["from"] == sg["to"] and any(
+                0 <= k < len(segs) and segs[k]["kind"] == "avoid" for k in (i - 1, i + 1)):
+            sg["kind"] = "avoid"
+    merged: List[Dict[str, Any]] = []
+    for sg in segs:
+        if merged and merged[-1]["kind"] == sg["kind"]:
+            merged[-1]["to"] = sg["to"]
+            merged[-1]["max_feels_c"] = max(merged[-1]["max_feels_c"], sg["max_feels_c"])
+        else:
+            merged.append(dict(sg))
+    segs = merged
+    over = [r for r in feels_all if r["feels"] >= limit.limit_c]
+
+    parts = []
+    if not segs:
+        text = "No more daytime hours to plan today"
+    elif len(segs) == 1:
+        text = {"ok": "Fine for you all day",
+                "care": "Take care all day: close to your limit",
+                "avoid": "Above your limit all day"}[segs[0]["kind"]]
+    else:
+        for i, sg in enumerate(segs):
+            a, b = sg["from"], sg["to"]
+            if sg["kind"] == "ok":
+                if i == 0:
+                    parts.append(f"Fine until {hour_label(b + 1)}")
+                elif i == len(segs) - 1:
+                    parts.append(f"Fine after {hour_label(a)}")
+                else:
+                    parts.append(f"Fine {_span(a, b)}")
+            elif sg["kind"] == "care":
+                parts.append(f"Take care {_span(a, b)}")
+            else:
+                parts.append(f"Avoid {_span(a, b)}")
+        text = " · ".join(parts)
+    worst = max((sg["kind"] for sg in segs), key=["ok", "care", "avoid"].index, default="ok")
+    return {
+        "limit_c": round(limit.limit_c, 1),
+        "status": worst,  # ok | care | avoid
+        "text": text,
+        "segments": [dict(sg, max_feels_c=round(sg["max_feels_c"], 1)) for sg in segs],
+        "hours_over": len(over),
+        "peak_feels_c": round(peak["feels"], 1) if peak else None,
+        "peak_hour": peak["hour"] if peak else None,
+        "over_by_c": round(peak["feels"] - limit.limit_c, 1) if peak else None,
+    }
+
+
 def build(
     *, persona: Persona, heatwave: Dict[str, Any], forecast: Dict[str, Any],
     today: Optional[str], country_code: Optional[str], alerts: List[Dict[str, Any]],
+    limit: Optional[HeatLimit] = None,
+    limit_for_day=None,
 ) -> Dict[str, Any]:
+    """limit: today's personal heat limit. limit_for_day(i, day_high) gives
+    the limit for day i (it rises as a newcomer adjusts); defaults to limit."""
     hw_days = heatwave.get("daily") or []
     fc_days = forecast.get("days") or []
     if today is None and fc_days:
@@ -413,6 +500,20 @@ def build(
                          heat_lv=heat_lv, cold_lv=cold_lv, rain_max=rain_max,
                          late=bool(rows_all) and rows_all[0]["hour"] >= 17)
 
+    you = day_plan(rows_all, limit)
+    if you and you["status"] == "avoid":
+        avoid = [sg for sg in you["segments"] if sg["kind"] == "avoid"]
+        spans = " and ".join(_span(sg["from"], sg["to"]) for sg in avoid)
+        steps.insert(0, f"Stay out of the heat {spans}: it feels hotter than your limit of "
+                        f"{limit.limit_c:.0f}°.")
+        headline = f"Above your {limit.limit_c:.0f}° limit {spans}. {you['text'].split(' · ')[0]}."
+        if mode == "mild":
+            mode, level = "heat", "yellow"
+    elif you and you["status"] == "care" and mode != "cold":
+        care = [sg for sg in you["segments"] if sg["kind"] == "care"]
+        spans = " and ".join(_span(sg["from"], sg["to"]) for sg in care)
+        steps.insert(0, f"Close to your limit {spans}: take breaks in shade and drink water.")
+
     # Best hours to be out: most comfortable feels-like between 6 AM and 9 PM.
     def comfort(r):
         return abs((r["feels"] if r["feels"] is not None else 99) - 24)
@@ -441,6 +542,9 @@ def build(
             "air": hair,
             "heat_stress": heat_stress_tier(r["score"]) if r["score"] is not None else None,
             "tip": _hour_tip(feel, h, persona, hair),
+            "for_you": (None if limit is None or r["feels"] is None else
+                        "avoid" if r["feels"] >= limit.limit_c else
+                        "care" if r["feels"] >= limit.caution_c else "ok"),
         })
 
     days = []
@@ -490,7 +594,9 @@ def build(
             "heat": heat_explain(hd, dmax),
             "humidity_avg": _num(dd.get("avg_humidity_percent")),
             "line": line,
-            "for_you": (LEVEL_RANK.get(hl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)
+            "you": (d_plan := day_plan(
+                d_rows, limit_for_day(len(days), dmax) if limit_for_day else limit)),
+            "for_you": bool(d_plan and d_plan["hours_over"]) or (LEVEL_RANK.get(hl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)
                         or LEVEL_RANK.get(cl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)),
         })
 
@@ -504,6 +610,8 @@ def build(
         "level": level,
         "headline": headline,
         "headline_source": "rules",
+        "you": you,
+        "heat_limit": limit.to_dict() if limit else None,
         "steps": steps,
         "emergency": (f"Dizziness, confusion, fainting or very cold, numb skin is an emergency: "
                       f"call {EMERGENCY.get((country_code or '').upper(), 'your local emergency number')}.")
