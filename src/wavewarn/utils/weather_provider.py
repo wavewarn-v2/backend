@@ -10,6 +10,11 @@ from .openweather_client import (
     OWMError,
 )
 
+from .metno_weather_client import (
+    fetch_weather_hourly as metno_fetch,
+    METNoError,
+)
+
 from .settings import CFG
 
 
@@ -32,9 +37,10 @@ def get_weather_hourly(
     Provider choice (first one that is set wins):
         prefer  ->  provider  ->  server setting (WEATHER_PROVIDER_PREFER / admin config)  ->  "auto"
 
-    "auto" tries Open-Meteo first and falls back to OpenWeather. When the
-    fallback is used the result says so (fallback_from / fallback_reason) and
-    may cover a shorter horizon (OpenWeather is ~48 h and has no solar data).
+    "auto" tries Open-Meteo first, then MET Norway (free, ~10 days), then
+    OpenWeather. When a fallback is used the result says so (fallback_from /
+    fallback_reason). OpenWeather covers a shorter horizon (~48 h) and neither
+    fallback has solar radiation.
     """
 
     selected = (
@@ -46,6 +52,9 @@ def get_weather_hourly(
         if selected == "openmeteo":
             return {"provider": "openmeteo", **om_fetch(lat, lon, days=days)}
 
+        if selected == "metno":
+            return {"provider": "metno", **metno_fetch(lat, lon, days=days)}
+
         if selected == "openweather":
             return {"provider": "openweather", **owm_fetch(lat, lon, days=days, hours=hours)}
 
@@ -53,22 +62,32 @@ def get_weather_hourly(
             try:
                 return {"provider": "openmeteo", **om_fetch(lat, lon, days=days)}
             except Exception as primary_error:
+                reason = f"{type(primary_error).__name__}: {primary_error}"
+                try:
+                    return {
+                        "provider": "metno",
+                        "fallback_from": "openmeteo",
+                        "fallback_reason": reason,
+                        **metno_fetch(lat, lon, days=days),
+                    }
+                except Exception as metno_error:
+                    reason += f"; {type(metno_error).__name__}: {metno_error}"
                 try:
                     return {
                         "provider": "openweather",
                         "fallback_from": "openmeteo",
-                        "fallback_reason": f"{type(primary_error).__name__}: {primary_error}",
+                        "fallback_reason": reason,
                         **owm_fetch(lat, lon, days=days, hours=hours),
                     }
                 except Exception as secondary_error:
                     raise WeatherProviderError(
                         f"All weather providers failed. "
-                        f"openmeteo: {primary_error}; openweather: {secondary_error}"
+                        f"{reason}; openweather: {secondary_error}"
                     ) from secondary_error
 
         raise WeatherProviderError(f"Unknown weather provider: {selected}")
 
-    except (OMWeatherError, OWMError) as e:
+    except (OMWeatherError, METNoError, OWMError) as e:
         raise WeatherProviderError(str(e)) from e
 
 

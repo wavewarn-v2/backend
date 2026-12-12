@@ -19,6 +19,34 @@ def _fake_owm(calls):
     return f
 
 
+def _fail_metno(lat, lon, days=5):
+    raise RuntimeError("metno down")
+
+
+@pytest.fixture(autouse=True)
+def _no_live_metno(monkeypatch):
+    monkeypatch.setattr(wp, "metno_fetch", _fail_metno)
+
+
+def test_auto_uses_metno_before_openweather(monkeypatch):
+    calls = []
+
+    def boom(lat, lon, days=5):
+        calls.append("om")
+        raise RuntimeError("HTTP 429")
+
+    def metno(lat, lon, days=5):
+        calls.append("metno")
+        return {"hourly": {"time": ["t"] * 240}, "utc_offset_seconds": 19800}
+
+    monkeypatch.setattr(wp, "om_fetch", boom)
+    monkeypatch.setattr(wp, "metno_fetch", metno)
+    monkeypatch.setattr(wp, "owm_fetch", _fake_owm(calls))
+    out = wp.get_weather_hourly(1, 2, provider="auto", days=10)
+    assert calls == ["om", "metno"]
+    assert out["provider"] == "metno" and "429" in out["fallback_reason"]
+
+
 def test_openmeteo_only_does_not_touch_openweather(monkeypatch):
     calls = []
     monkeypatch.setattr(wp, "om_fetch", _fake_om(calls))
@@ -40,7 +68,7 @@ def test_auto_falls_back_and_says_why(monkeypatch):
     assert calls == ["om", "owm"]
     assert out["provider"] == "openweather"
     assert out["fallback_from"] == "openmeteo"
-    assert "boom" in out["fallback_reason"]
+    assert "boom" in out["fallback_reason"] and "metno down" in out["fallback_reason"]
 
 
 def test_auto_when_both_fail_reports_both(monkeypatch):
