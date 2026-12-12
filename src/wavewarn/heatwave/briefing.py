@@ -327,6 +327,54 @@ def day_condition(rows: List[Dict[str, Any]]) -> Tuple[Optional[str], Optional[s
     return max(counts, key=lambda c: counts[c])
 
 
+def _r(x: float) -> int:
+    """Round half up, the same way the app rounds."""
+    return int(math.floor(float(x) + 0.5))
+
+
+def heat_explain(hd: Dict[str, Any], dmax: Optional[float]) -> Dict[str, Any]:
+    """Why a day is or is not a heatwave, in plain words, plus the numbers."""
+    hw = hd.get("heatwave") or {}
+    status = hw.get("status") or "unknown"
+    normal = _num(hw.get("normal_max_c"))
+    dep = _num(hw.get("departure_c"))
+    thr = _num(hw.get("threshold_c"))
+    if dep is None and dmax is not None and normal is not None:
+        dep = round(dmax - normal, 1)
+    if status in ("heatwave", "severe_heatwave"):
+        word = "Severe heatwave" if status == "severe_heatwave" else "Heatwave"
+        if dep is not None and normal is not None:
+            text = f"{word}: +{_r(dep)}° above the normal {_r(normal)}° for this place."
+        else:
+            text = f"{word}: far hotter than usual here."
+    elif status == "none":
+        if dep is not None and normal is not None:
+            ahead = "above" if dep >= 0 else "below"
+            text = f"Not a heatwave: {_r(abs(dep))}° {ahead} the normal {_r(normal)}° for this place"
+            if thr is not None and dmax is not None and dmax < thr:
+                text += f", and under the {_r(thr)}° heatwave line."
+            elif dep is not None and dep < 4.5:
+                text += "; a heatwave needs about 4.5° or more above normal."
+            else:
+                text += "."
+        else:
+            text = "Not a heatwave."
+    else:
+        text = "Not enough data to judge a heatwave for this day."
+    alert = hd.get("alert") or {}
+    return {
+        "status": status,
+        "normal_max_c": normal,
+        "departure_c": dep,
+        "threshold_c": thr,
+        "explain": text,
+        "reason": alert.get("reason"),
+        "max_heat_index_c": _num(hd.get("max_heat_index_c")),
+        "night_heat_index_c": _num(hd.get("min_night_heat_index_c")),
+        "peak_hour": hd.get("peak_hour"),
+    }
+
+
 def build(
     *, persona: Persona, heatwave: Dict[str, Any], forecast: Dict[str, Any],
     today: Optional[str], country_code: Optional[str], alerts: List[Dict[str, Any]],
@@ -406,6 +454,13 @@ def build(
         d_mode = decide_mode(hd, d_you, d_rows) if d_rows else (
             "heat" if LEVEL_RANK.get(hl, 0) else "cold" if LEVEL_RANK.get(cl, 0) else "mild")
         dmax, dmin = _num(dd.get("max_temperature_c")), _num(dd.get("min_temperature_c"))
+        # Today's forecast only covers the hours left; the heatwave analysis
+        # has the whole day.
+        hmax, hmin = _num(hd.get("max_temperature_c")), _num(hd.get("min_temperature_c"))
+        if hmax is not None and (dmax is None or hmax > dmax):
+            dmax = hmax
+        if hmin is not None and (dmin is None or hmin < dmin):
+            dmin = hmin
         dair = air_words(dd.get("air_quality"))
         cond, cond_label = day_condition(d_rows)
         d_rain = [_num((r["h"].get("weather") or {}).get("precipitation_probability_percent"))
@@ -432,6 +487,8 @@ def build(
             "condition": cond,
             "condition_label": cond_label,
             "rain_max_percent": max(d_rain) if d_rain else None,
+            "heat": heat_explain(hd, dmax),
+            "humidity_avg": _num(dd.get("avg_humidity_percent")),
             "line": line,
             "for_you": (LEVEL_RANK.get(hl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)
                         or LEVEL_RANK.get(cl, 0) >= LEVEL_RANK.get(persona.heatwave_min_level, 2)),

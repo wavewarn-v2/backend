@@ -239,3 +239,14 @@ def test_day_condition_prefers_rain_then_most_common():
     assert day_condition([row(9, "clear"), row(10, "rain"), row(11, "rain"), row(12, "clear")])[0] == "rain"
     assert day_condition([row(9, "clear"), row(10, "cloudy"), row(11, "cloudy")])[0] == "cloudy"
     assert day_condition([]) == (None, None)
+
+
+def test_heat_explain_words():
+    from wavewarn.heatwave.briefing import heat_explain
+    hw = {"heatwave": {"status": "heatwave", "normal_max_c": 38.0, "departure_c": 5.0}, "alert": {"reason": "x"}}
+    e = heat_explain(hw, 43.0)
+    assert e["explain"].startswith("Heatwave: +5° above the normal 38°")
+    no = {"heatwave": {"status": "none", "normal_max_c": 38.0, "departure_c": 2.0, "threshold_c": 40.0}}
+    assert "Not a heatwave: 2° above the normal 38°" in heat_explain(no, 39.0)["explain"]
+    assert "40° heatwave line" in heat_explain(no, 39.0)["explain"]
+    assert heat_explain({}, None)["status"] == "unknown"
