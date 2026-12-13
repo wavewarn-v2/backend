@@ -26,3 +26,12 @@ def _no_real_normals_bundle(monkeypatch, request):
         return
     from wavewarn.heatwave import climatology
     monkeypatch.setattr(climatology, "_bundle", {})
+
+
+@pytest.fixture(autouse=True)
+def _open_meteo_not_blocked():
+    """Each test starts with Open-Meteo reachable (no back-off left over)."""
+    from wavewarn.utils import openmeteo_gate
+    openmeteo_gate.reset()
+    yield
+    openmeteo_gate.reset()

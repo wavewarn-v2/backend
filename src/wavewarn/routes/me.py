@@ -72,6 +72,8 @@ def me_briefing(
     home_summer_high_c: Optional[float] = Query(None, ge=-30, le=60),
     home_month_high_c: Optional[float] = Query(None, ge=-40, le=60),
     days_here: Optional[int] = Query(None, ge=0, le=100000, description="days since arriving; leave out if you live here"),
+    used_to: Optional[str] = Query(None, description="very_hot | hot | warm | mild | cool"),
+    recent: Optional[str] = Query(None, description="used | some | new"),
 ) -> Dict[str, Any]:
     p = (persona or "").strip().lower()
     if p not in PERSONAS:
@@ -85,7 +87,7 @@ def me_briefing(
     )
     profile = dict(age=age, health=parse_health(health), routine=routine, cooling=cooling,
                    tolerance=tolerance, home_summer_high_c=home_summer_high_c,
-                   home_month_high_c=home_month_high_c)
+                   home_month_high_c=home_month_high_c, used_to=used_to, recent=recent)
 
     def limit_for_day(i: int, high: Optional[float]):
         return compute_limit(**profile, place_high_c=high,
@@ -123,18 +125,21 @@ def me_heat_profile(
     routine: Optional[str] = None,
     cooling: Optional[str] = None,
     tolerance: Optional[str] = None,
+    used_to: Optional[str] = Query(None, description="very_hot | hot | warm | mild | cool"),
+    recent: Optional[str] = Query(None, description="used | some | new"),
+    quick: bool = Query(False, description="skip the home-town climate lookup"),
 ) -> Dict[str, Any]:
     """Home town climate (what heat the person is used to) and the personal
     heat limit those answers give, with the reasons. Called once when the
     person sets up or edits their profile; the app keeps the home numbers
     and sends them with /me/briefing."""
     home = None
-    if home_latitude is not None and home_longitude is not None:
+    if home_latitude is not None and home_longitude is not None and not quick:
         try:
             home = home_climate(climatology.get_normals(home_latitude, home_longitude))
         except Exception:
             home = None
     lim = compute_limit(age=age, health=parse_health(health), routine=routine,
-                        cooling=cooling, tolerance=tolerance,
+                        cooling=cooling, tolerance=tolerance, used_to=used_to, recent=recent,
                         home_summer_high_c=(home or {}).get("summer_high_c"))
     return {"home": home, "heat_limit": lim.to_dict()}

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 import gzip
+from ..utils import openmeteo_gate
 
 import httpx
 
@@ -39,6 +40,9 @@ ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 CUSTOMER_ARCHIVE_URL = "https://customer-archive-api.open-meteo.com/v1/archive"
 BUNDLE_PATH = Path(__file__).resolve().parent.parent / "data" / "normals_bundle.json.gz"
 NEAREST_BUNDLE_MAX_DEG = 0.3  # about one grid cell
+# When the place itself cannot be fetched, a bundled city this close is used
+# instead (about 150 km): better than no normals at all.
+FALLBACK_BUNDLE_MAX_DEG = float(os.getenv("NORMALS_FALLBACK_MAX_DEG", "1.5"))
 BASE_START = "1981-01-01"
 BASE_END = "2010-12-31"
 BASE_PERIOD = "1981-2010"
@@ -234,8 +238,8 @@ def write_bundle(cells: Dict[str, Normals], path: Optional[Path] = None) -> Path
     return target
 
 
-def _nearest_bundled(clat: float, clon: float) -> Optional[Normals]:
-    best, best_d = None, NEAREST_BUNDLE_MAX_DEG
+def _nearest_bundled(clat: float, clon: float, max_deg: Optional[float] = None) -> Optional[Normals]:
+    best, best_d = None, (FALLBACK_BUNDLE_MAX_DEG if max_deg is None else max_deg)
     for n in load_bundle().values():
         d = max(abs(n.latitude - clat), abs(n.longitude - clon))
         if d <= best_d:
@@ -260,6 +264,7 @@ def fetch_archive_daily(lat: float, lon: float, timeout: float = 60.0) -> dict:
     with httpx.Client(timeout=timeout) as c:
         r = c.get(url, params=params, headers={"Accept": "application/json"})
     if r.status_code == 429:
+        openmeteo_gate.note_rate_limited("archive HTTP 429")
         try:
             wait = float(r.headers.get("Retry-After", "61"))
         except ValueError:
@@ -293,10 +298,9 @@ def get_normals(
         with _lock:
             _mem[key] = bundled
         return bundled
-    if (
-        failed_at is not None
-        and max_wait_s <= 0
-        and time.monotonic() - failed_at < FAIL_COOLDOWN_S
+    if max_wait_s <= 0 and (
+        openmeteo_gate.blocked()
+        or (failed_at is not None and time.monotonic() - failed_at < FAIL_COOLDOWN_S)
     ):
         return _nearest_bundled(clat, clon)
 

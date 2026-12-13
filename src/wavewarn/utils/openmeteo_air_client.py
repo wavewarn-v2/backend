@@ -2,6 +2,7 @@
 from typing import Dict, Any
 import httpx
 from .cache import aq_cache
+from . import openmeteo_gate
 
 class OMAirError(Exception): ...
 
@@ -14,6 +15,8 @@ def fetch_air_quality(lat: float, lon: float, days: int = 5) -> Dict[str, Any]:
     if cached:
         return cached
 
+    if openmeteo_gate.blocked():
+        raise OMAirError("Open-Meteo air failed: skipped, rate limited recently (HTTP 429)")
     url = (
         "https://air-quality-api.open-meteo.com/v1/air-quality"
         f"?latitude={lat}&longitude={lon}"
@@ -23,6 +26,8 @@ def fetch_air_quality(lat: float, lon: float, days: int = 5) -> Dict[str, Any]:
     try:
         with httpx.Client(timeout=30.0) as c:
             r = c.get(url, headers={"Accept": "application/json"})
+        if r.status_code == 429:
+            openmeteo_gate.note_rate_limited("air HTTP 429")
         r.raise_for_status()
         js = r.json()
         aq_cache.set(ck, js)     # <- cache for 1 hour

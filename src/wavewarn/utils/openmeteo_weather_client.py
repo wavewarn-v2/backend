@@ -16,6 +16,8 @@ from typing import Any, Dict, Tuple
 
 import httpx
 
+from . import openmeteo_gate
+
 from .cache import wx_cache
 
 FETCH_DAYS = 10
@@ -72,6 +74,8 @@ def _trim(js: Dict[str, Any], days: int) -> Dict[str, Any]:
 
 
 def _fetch_full(lat: float, lon: float) -> Dict[str, Any]:
+    if openmeteo_gate.blocked():
+        raise OMWeatherError("Open-Meteo weather failed: skipped, rate limited recently (HTTP 429)")
     url, params = _url_and_params(lat, lon)
     last_exc: Exception | None = None
     for attempt in range(len(RETRY_WAITS_S) + 1):
@@ -86,7 +90,11 @@ def _fetch_full(lat: float, lon: float) -> Dict[str, Any]:
         except Exception as e:  # network error, 429, 5xx, 4xx
             last_exc = e
             status = getattr(getattr(e, "response", None), "status_code", None)
-            retryable = status is None or status == 429 or status >= 500
+            if status == 429:
+                # Retrying a 429 only makes the user wait: back off for a while.
+                openmeteo_gate.note_rate_limited("forecast HTTP 429")
+                break
+            retryable = status is None or status >= 500
             if not retryable or attempt >= len(RETRY_WAITS_S):
                 break
             time.sleep(RETRY_WAITS_S[attempt])

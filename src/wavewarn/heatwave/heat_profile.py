@@ -38,6 +38,18 @@ HEALTH = ("heart", "bp", "diabetes", "kidney", "lung", "pregnant", "medicines")
 ROUTINES = ("outdoor", "commute", "indoor", "student")
 COOLING = ("ac", "cooler", "fan", "none")
 TOLERANCE = ("low", "average", "high")
+# "What heat are you used to?" - the first setup question. Each answer
+# stands for a typical summer high where the person grew up or has lived
+# most of their life, used when no home town was picked.
+USED_TO_SUMMER_HIGH_C = {
+    "very_hot": 42.0,  # e.g. Delhi, Nagpur, Riyadh, Phoenix
+    "hot": 37.0,       # e.g. Chennai, Hyderabad, Dubai coast, Bangkok
+    "warm": 32.0,      # e.g. Bengaluru, Mumbai, Nairobi, Sydney
+    "mild": 27.0,      # e.g. Shimla, London summer, Paris
+    "cool": 22.0,      # e.g. Scotland, Oslo, Wellington
+}
+# "Over the last two weeks, have you been in heat like this?"
+RECENT = ("used", "some", "new")
 
 HEALTH_WORDS = {
     "heart": "heart condition",
@@ -96,6 +108,8 @@ def compute_limit(
     home_month_high_c: Optional[float] = None,
     place_high_c: Optional[float] = None,
     days_here: Optional[int] = None,
+    used_to: Optional[str] = None,
+    recent: Optional[str] = None,
 ) -> HeatLimit:
     """Work out the personal limit and why.
 
@@ -115,10 +129,18 @@ def compute_limit(
     cooling = _pick(cooling, COOLING)
     tolerance = _pick(tolerance, TOLERANCE)
     health = [h for h in (health or []) if h in HEALTH]
+    used_to = _pick(used_to, USED_TO_SUMMER_HIGH_C)
+    recent = _pick(recent, RECENT)
+    if home_summer_high_c is None and used_to:
+        home_summer_high_c = USED_TO_SUMMER_HIGH_C[used_to]
+    if home_month_high_c is None and home_summer_high_c is not None and used_to:
+        home_month_high_c = home_summer_high_c
 
     # What heat the body is used to over a lifetime.
     if home_summer_high_c is not None:
-        if home_summer_high_c < 30:
+        if home_summer_high_c < 25:
+            add(-3, f"You are used to cool summers (about {home_summer_high_c:.0f}°)")
+        elif home_summer_high_c < 30:
             add(-2, f"Your home town has mild summers (about {home_summer_high_c:.0f}°)")
         elif home_summer_high_c < 34:
             add(-1, f"Your home town's summers are moderate (about {home_summer_high_c:.0f}°)")
@@ -135,6 +157,13 @@ def compute_limit(
             if delta <= -0.5:
                 add(round(delta), f"Here is {gap:.0f}° hotter than home right now, and your body "
                                   f"needs about 2 weeks to adjust (day {max(0, days_here) + 1})")
+
+    # Heat in the last two weeks (the person's own answer).
+    adjusting = any("needs about 2 weeks" in r["text"] for r in reasons)
+    if recent == "new" and not adjusting:
+        add(-3, "Heat like this is new to you: the body needs about 2 weeks to adjust")
+    elif recent == "some" and not adjusting:
+        add(-1, "You have had only some hot days lately")
 
     if age == "older":
         add(-4, "Aged 60 or more: the body sweats less and feels thirst later")

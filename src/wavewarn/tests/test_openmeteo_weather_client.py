@@ -49,11 +49,19 @@ def test_one_fetch_serves_every_horizon():
     assert "weather_code" in _Client.calls[0][1]["hourly"]
 
 
-def test_rate_limit_is_retried():
-    _Client.script = [_resp(429), _resp(429), _resp(200, _full())]
+def test_server_errors_are_retried():
+    _Client.script = [_resp(503), _resp(502), _resp(200, _full())]
     js = om.fetch_weather_hourly(28.6, 77.2, days=10)
     assert len(js["hourly"]["time"]) == 240
     assert len(_Client.calls) == 3
+
+
+def test_rate_limit_backs_off_instead_of_retrying():
+    from wavewarn.utils import openmeteo_gate
+    _Client.script = [_resp(429), _resp(200, _full())]
+    with pytest.raises(om.OMWeatherError):
+        om.fetch_weather_hourly(28.6, 77.2, days=10)
+    assert len(_Client.calls) == 1 and openmeteo_gate.blocked()
 
 
 def test_stale_forecast_used_when_open_meteo_keeps_failing():

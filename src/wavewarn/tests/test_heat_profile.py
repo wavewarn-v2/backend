@@ -46,3 +46,61 @@ def test_day_plan_words():
 def test_day_plan_all_fine():
     p = day_plan(_rows([(h, 25) for h in range(6, 21)]), compute_limit())
     assert p["text"] == "Fine for you all day" and p["status"] == "ok"
+
+
+def test_used_to_climate_and_recent_heat():
+    from wavewarn.heatwave.heat_profile import compute_limit
+    cool = compute_limit(used_to="cool")
+    hot = compute_limit(used_to="very_hot")
+    assert cool.limit_c == 36.0 and hot.limit_c == 40.0
+    new = compute_limit(used_to="hot", recent="new")
+    assert new.limit_c == 36.0
+    assert any("new to you" in r["text"] for r in new.reasons)
+    # A home town wins over the general answer.
+    home = compute_limit(used_to="cool", home_summer_high_c=40)
+    assert home.limit_c == 40.0
+
+
+def test_openmeteo_backoff_skips_calls(monkeypatch):
+    from wavewarn.utils import openmeteo_gate, openmeteo_weather_client as om
+    openmeteo_gate.reset()
+    calls = []
+
+    class R:
+        status_code = 429
+        request = None
+        text = ""
+        headers = {}
+
+    class C:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get(self, *a, **k):
+            calls.append(1)
+            return R()
+
+    monkeypatch.setattr(om.httpx, "Client", C)
+    monkeypatch.setattr(om.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("no retry on 429")))
+    import pytest
+    with pytest.raises(om.OMWeatherError):
+        om._fetch_full(1.0, 2.0)
+    assert len(calls) == 1 and openmeteo_gate.blocked()
+    with pytest.raises(om.OMWeatherError):
+        om._fetch_full(1.0, 2.0)
+    assert len(calls) == 1
+    openmeteo_gate.reset()
+
+
+def test_server_error_is_json_with_cors():
+    from fastapi.testclient import TestClient
+    from wavewarn.main import app
+
+    @app.get("/__boom_test")
+    def boom():
+        raise RuntimeError("x")
+
+    c = TestClient(app, raise_server_exceptions=False)
+    r = c.get("/__boom_test", headers={"Origin": "http://localhost:1234"})
+    assert r.status_code == 500 and r.json()["error"] == "RuntimeError"
+    assert r.headers.get("access-control-allow-origin")

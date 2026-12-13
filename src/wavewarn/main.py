@@ -82,6 +82,27 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Wave Warn V2 API", lifespan=lifespan)
 
+
+# ---- Errors as JSON, inside CORS ----
+# An unhandled error normally becomes a bare 500 from the outermost layer,
+# without CORS headers, so browsers report it as a network failure
+# ("XMLHttpRequest onError"). Catching it here, as the innermost layer, lets
+# CORS add its headers and the app see a real 500 with a reason.
+@app.middleware("http")
+async def _errors_as_json(request, call_next):
+    try:
+        return await call_next(request)
+    except Exception as e:  # noqa: BLE001
+        import logging
+        from fastapi.responses import JSONResponse
+        logging.getLogger("wavewarn").exception("Unhandled error on %s", request.url.path)
+        return JSONResponse(status_code=500, content={
+            "detail": "Server error",
+            "error": type(e).__name__,
+            "path": request.url.path,
+        })
+
+
 # ---- API keys and rate limits (middleware/access.py) ----
 # Added before CORS so that 401/429 answers still carry CORS headers.
 app.add_middleware(AccessMiddleware)
@@ -108,7 +129,8 @@ def root():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "service": "wavewarn-backend"}
+    from .utils import openmeteo_gate
+    return {"status": "ok", "service": "wavewarn-backend", "open_meteo": openmeteo_gate.status()}
 
 
 @app.get("/ping")

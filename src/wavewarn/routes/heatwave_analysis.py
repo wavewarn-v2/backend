@@ -19,6 +19,7 @@ there is no heatwave.
 """
 
 from __future__ import annotations
+from ..heatwave.story import place_story
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -727,6 +728,7 @@ def _narrative(
     ],
     official_status: str,
     evidence_signal: str,
+    story: str = "",
 ) -> str:
     """
     Build a concise human-readable explanation.
@@ -871,11 +873,10 @@ def _narrative(
             "signals."
         )
 
-    return (
-        f"{weather_text} "
-        f"{official_text} "
-        f"{evidence_text}"
-    )
+    if evidence_signal not in ("strong_agreement", "weather_only", "official_warning_only"):
+        evidence_text = ""  # nothing to combine: says nothing new
+    parts = [story, weather_text, official_text, evidence_text]
+    return " ".join(p for p in parts if p)
 
 
 def _recommendations(
@@ -1909,6 +1910,7 @@ def heatwave_analysis_daily(
         evidence_signal=(
             evidence_signal
         ),
+        story=place_story(daily_metrics),
     )
 
     recommendations = _recommendations(
@@ -1989,6 +1991,7 @@ def heatwave_analysis_daily(
         "daily": daily_metrics,
 
         "narrative": narrative,
+        "story": place_story(daily_metrics),
 
         "recommendations": (
             recommendations
