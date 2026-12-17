@@ -7,6 +7,11 @@ POST /push/run, each registered phone's places are checked with the same
 before is pushed through FCM. Quiet hours (10 PM to 6 AM in the phone's own
 time) let only high-priority alerts through, like the app. Results for the
 same place and persona are shared between phones within one run.
+
+Once a day, in the morning (6 to 10 AM in the phone's own time), a phone
+whose home, current place or work has hours to avoid that day also gets
+"Today's safe hours": when to avoid being out, and when it is safe
+(heatwave/safe_hours.py, judged against the person's own heat limit).
 """
 
 from __future__ import annotations
@@ -20,6 +25,8 @@ from typing import Any, Callable, Dict, List, Optional
 from ..utils import fcm, push_store
 
 QUIET_START, QUIET_END = 22, 6
+PLAN_HOURS = (6, 10)  # local hours the morning "safe hours" message may go out
+PLAN_ROLES = ("home", "here", "work")
 _run_lock = threading.Lock()
 last_run: Dict[str, Any] = {}
 
@@ -65,11 +72,33 @@ def _default_check(lat: float, lon: float, persona: str, cc: Optional[str],
                         heat_limit_c=heat_limit_c)
 
 
+def _default_plan(lat: float, lon: float, cc: Optional[str],
+                  heat_limit_c: float) -> Optional[Dict[str, Any]]:
+    """Today's safe-hours plan for a place, judged against a stored limit."""
+    from ..routes.alerts import fetch_inputs
+    from .heat_profile import BASE_LIMIT_C, HeatLimit
+    from . import safe_hours
+
+    _, forecast, today = fetch_inputs(lat, lon, cc)
+    lim = HeatLimit(limit_c=float(heat_limit_c), base_c=BASE_LIMIT_C)
+    out = safe_hours.build(forecast=forecast, today=today, limit_for_day=lambda i, h: lim, days=1)
+    return (out.get("days") or [None])[0]
+
+
+def plan_due(utc_offset_min: Optional[int], now_utc: datetime) -> Optional[str]:
+    """The phone's local date if it is morning there, else None."""
+    local = now_utc + timedelta(minutes=int(utc_offset_min or 0))
+    if PLAN_HOURS[0] <= local.hour < PLAN_HOURS[1]:
+        return local.date().isoformat()
+    return None
+
+
 def run_once(
     *,
     check: Callable[[float, float, str, Optional[str]], Dict[str, Any]] = _default_check,
     send: Callable[..., str] = fcm.send,
     now_utc: Optional[datetime] = None,
+    plan: Callable[..., Optional[Dict[str, Any]]] = _default_plan,
 ) -> Dict[str, Any]:
     """Check every registered phone once. Returns a summary."""
     if not _run_lock.acquire(blocking=False):
@@ -77,8 +106,9 @@ def run_once(
     try:
         now_utc = now_utc or datetime.now(timezone.utc)
         summary = {"devices": 0, "places": 0, "sent": 0, "held_quiet": 0,
-                   "errors": 0, "removed": 0}
+                   "errors": 0, "removed": 0, "plans": 0}
         cache: Dict[tuple, Optional[Dict[str, Any]]] = {}
+        plan_cache: Dict[tuple, Optional[Dict[str, Any]]] = {}
         for dev in push_store.list_devices():
             summary["devices"] += 1
             token = dev["token"]
@@ -132,6 +162,9 @@ def run_once(
                         summary["errors"] += 1
                 if drop:
                     break
+            if not drop:
+                status = _send_plan(dev, token, seen, now_utc, plan, plan_cache, send, summary)
+                drop = status == "unregistered"
             if drop:
                 push_store.delete_device(token)
                 summary["removed"] += 1
@@ -145,6 +178,49 @@ def run_once(
         return summary
     finally:
         _run_lock.release()
+
+
+def _send_plan(dev, token, seen, now_utc, plan, plan_cache, send, summary) -> Optional[str]:
+    """At most one "Today's safe hours" message per phone per day."""
+    from .safe_hours import morning_message
+
+    local_date = plan_due(dev.get("utc_offset_min"), now_utc)
+    if not local_date:
+        return None
+    places = [p for p in dev.get("places") or []
+              if p.get("role") in PLAN_ROLES and p.get("heat_limit_c") is not None]
+    places.sort(key=lambda p: PLAN_ROLES.index(p["role"]))
+    for place in places:
+        pid = f"{round(place['lat'], 2)},{round(place['lon'], 2)}|plan|{local_date}"
+        if any(s.endswith(f"|plan|{local_date}") for s in seen):
+            return None  # already sent today for some place
+        key = (round(place["lat"], 2), round(place["lon"], 2), place.get("country_code"),
+               place["heat_limit_c"])
+        if key not in plan_cache:
+            try:
+                plan_cache[key] = plan(place["lat"], place["lon"], place.get("country_code"),
+                                       place["heat_limit_c"])
+            except Exception:
+                plan_cache[key] = None
+                summary["errors"] += 1
+        msg = morning_message(plan_cache[key]) if plan_cache[key] else None
+        if not msg:
+            continue
+        try:
+            status = send(token, f"{place.get('name') or 'Today'}: {msg['title']}", msg["body"],
+                          {"alert_id": pid, "kind": "safe_hours", "level": "yellow",
+                           "place": place.get("name"), "priority": "normal"}, high=False)
+        except Exception:
+            status = "error"
+        if status == "ok":
+            push_store.mark_sent(token, pid)
+            seen.add(pid)
+            summary["plans"] += 1
+            summary["sent"] += 1
+        elif status != "unregistered":
+            summary["errors"] += 1
+        return status
+    return None
 
 
 async def loop() -> None:

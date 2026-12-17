@@ -93,6 +93,14 @@ def _now() -> str:
 ROLES = ("here", "home", "work", "saved")
 
 
+def _limit(x: Any) -> Optional[float]:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 1) if 25 <= v <= 50 else None
+
+
 def clean_places(places: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     for p in places[:MAX_PLACES]:
@@ -109,6 +117,9 @@ def clean_places(places: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "country_code": (str(p.get("country_code") or "")[:2].upper() or None),
             # No role (older app versions) means "send everything", as before.
             "role": role if (role := str(p.get("role") or "").lower()) in ROLES else None,
+            # The person's own heat limit (feels-like), for personal alerts
+            # and the morning safe-hours message.
+            "heat_limit_c": _limit(p.get("heat_limit_c")),
         })
     return out
 

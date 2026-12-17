@@ -400,6 +400,23 @@ Example (shortened):
 }
 ```
 
+### `GET /me/safe-hours`
+
+Which hours are safe for this person to work, travel, exercise or be out, today and the next days (the app's Safe hours screen). Every waking hour (5 AM to 10 PM) is judged against the person's own heat limit, plus work-rest steps for outdoor work (WBGT estimate), polluted air, strong sun and storms, and grouped into plain windows (`ok`, `care`, `avoid`).
+
+| Name | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `latitude`, `longitude` | yes |  |  |
+| `activity` | no | `general` | `general`, `travel`, `work`, `exercise` or `errands` |
+| `travel_mode` | no | `two_wheeler` | For travel: `walk`, `two_wheeler`, `bus`, `car_ac` (AC car is one level softer) |
+| `duration_h` | no | `1` | 0.5 to 12. The best start time is found for a task this long |
+| `days` | no | `3` | 1 to 7 |
+| heat profile | no |  | Same as `/me/briefing`: `age`, `health`, `routine`, `cooling`, `tolerance`, `used_to`, `recent`, `home_summer_high_c`, `home_month_high_c`, `days_here` |
+
+Each day has `summary` ("Safe until 10 AM · Avoid 12 PM–5 PM · Safe again after 6 PM"), `windows[]` (kind, span, feels range, reasons), `slots.best` / `slots.next` / `slots.worst` for the task, `work_plan[]` for outdoor work (work normally, 45/15, 30/30, 15/45 minutes work/rest, stop), `tips[]` and `hours[]`.
+
+The push loop also sends one "Today's safe hours" message per phone between 6 and 10 AM local time on days with hours to avoid, for the home, current or work place, using the heat limit sent at registration.
+
 ### Push: `POST /push/register`, `POST /push/unregister`
 
 Server-sent heat alerts by Firebase Cloud Messaging. Only works when the server has `FIREBASE_SERVICE_ACCOUNT_JSON`; otherwise `/push/register` answers 503 and the app keeps its own background check.

@@ -206,3 +206,45 @@ def test_run_respects_roles():
                          send=lambda t, ti, b, d, high=False: sent.append(d["alert_id"]) or "ok",
                          now_utc=datetime(2026, 5, 1, 6, 30, tzinfo=timezone.utc))
     assert sent == ["h1"]
+
+
+def test_morning_safe_hours_message_once_a_day():
+    _register(TestClient(app), heat_limit_c=37, places=[
+        {"name": "Delhi", "lat": 28.61, "lon": 77.21, "country_code": "IN", "role": "home"},
+        {"name": "Agra", "lat": 27.18, "lon": 78.01, "country_code": "IN", "role": "saved"},
+    ])
+    # The limit is kept with each place (it used to be dropped).
+    assert all(p["heat_limit_c"] == 37 for d in push_store.list_devices() for p in d["places"])
+    sent, plans = [], []
+    day = {"status": "avoid", "windows": [
+        {"kind": "ok", "span": "5 AM–10 AM", "feels_max_c": 33},
+        {"kind": "avoid", "span": "12 PM–5 PM", "feels_max_c": 44},
+        {"kind": "ok", "span": "6 PM–10 PM", "feels_max_c": 34}]}
+
+    def plan(lat, lon, cc, limit):
+        plans.append((lat, lon, limit))
+        return day
+
+    def send(token, title, body, data, high=False):
+        sent.append((title, body, data["kind"]))
+        return "ok"
+
+    seven_am_ist = datetime(2026, 5, 1, 1, 30, tzinfo=timezone.utc)
+    s = push_runner.run_once(check=lambda *a, **k: {"alerts": []}, send=send,
+                             now_utc=seven_am_ist, plan=plan)
+    assert s["plans"] == 1 and len(plans) == 1 and plans[0][2] == 37  # home only, not saved
+    assert sent == [("Delhi: Avoid being out 12 PM–5 PM",
+                     "Feels up to 44° then. Safe: 5 AM–10 AM, 6 PM–10 PM.", "safe_hours")]
+    # Same morning again: nothing new.
+    s = push_runner.run_once(check=lambda *a, **k: {"alerts": []}, send=send,
+                             now_utc=seven_am_ist, plan=plan)
+    assert s["plans"] == 0
+    # Midday: not the time for a morning plan.
+    s = push_runner.run_once(check=lambda *a, **k: {"alerts": []}, send=send,
+                             now_utc=datetime(2026, 5, 2, 7, 0, tzinfo=timezone.utc), plan=plan)
+    assert s["plans"] == 0
+    # A calm day sends nothing.
+    day["status"] = "ok"
+    s = push_runner.run_once(check=lambda *a, **k: {"alerts": []}, send=send,
+                             now_utc=datetime(2026, 5, 3, 1, 30, tzinfo=timezone.utc), plan=plan)
+    assert s["plans"] == 0
