@@ -326,3 +326,63 @@ def test_cool_places_route(monkeypatch):
         raise RuntimeError("down")
     monkeypatch.setattr(cool_places, "fetch", boom)
     assert TestClient(app).get("/places/cool", params={"latitude": 1, "longitude": 1}).status_code == 503
+
+
+def test_cool_places_tries_next_mirror(monkeypatch):
+    import httpx
+    from wavewarn.utils import cool_places
+    cool_places._cache.clear()
+    monkeypatch.delenv("OVERPASS_URL", raising=False)
+    seen = []
+
+    def handler(req):
+        seen.append(str(req.url))
+        if "private.coffee" in str(req.url):
+            raise httpx.ConnectError("blocked")
+        return httpx.Response(200, json={"elements": [
+            {"type": "node", "id": 1, "lat": 13.0, "lon": 77.59,
+             "tags": {"amenity": "hospital", "name": "City Hospital"}}]})
+
+    c = httpx.Client(transport=httpx.MockTransport(handler))
+    out = cool_places.fetch(13.0, 77.59, 3000, client=c)
+    assert out and out[0]["name"] == "City Hospital"
+    assert len(seen) == 2 and "kumi" in seen[1]
+
+
+def test_heat_map_grid_and_route(monkeypatch):
+    import io
+    import httpx
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    from wavewarn.main import app
+    from wavewarn.utils import heat_map
+
+    heat_map._tiles.clear()
+    assert heat_map.index_to_c(0) is None
+    assert heat_map.index_to_c(175) == round(303.8 + 0.3 - 273.15, 1)
+
+    def tile_png(fill):
+        im = Image.new("P", (256, 256), fill)
+        im.putpalette([i % 256 for i in range(768)])
+        for x in (range(0, 256, 3) if fill else ()):  # hot stripes, wherever the place falls
+            for y in range(256):
+                im.putpixel((x, y), 200)
+        b = io.BytesIO()
+        im.save(b, "PNG")
+        return b.getvalue()
+
+    def handler(req):
+        if "Aqua" in str(req.url):
+            return httpx.Response(200, content=tile_png(0))  # all cloud: no data
+        return httpx.Response(200, content=tile_png(170))
+
+    c = httpx.Client(transport=httpx.MockTransport(handler))
+    g = heat_map.grid(13.0, 77.59, 8.0, client=c)
+    assert g["layer"].startswith("MODIS_Terra")
+    assert g["min_c"] < g["max_c"] and g["cells"]
+    assert g["hottest"][0]["c"] == heat_map.index_to_c(200)
+    assert "words" in g
+
+    monkeypatch.setattr(heat_map, "grid", lambda *a, **k: {"cells": [], "note": "x"})
+    r = TestClient(app).get("/places/heatmap", params={"latitude": 13.0, "longitude": 77.59})
+    assert r.status_code == 200 and r.json()["note"] == "x"

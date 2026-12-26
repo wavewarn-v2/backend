@@ -1,6 +1,8 @@
 """
 GET /places/cool - nearest places to cool down, drink water or get help
 (utils/cool_places.py, OpenStreetMap). Cached per ~1 km for a day.
+GET /places/heatmap - satellite ground heat around a place (utils/heat_map.py,
+NASA MODIS land surface temperature): hot spots and cool spots.
 """
 
 from __future__ import annotations
@@ -10,7 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from ..heatwave.personas import emergency_number
-from ..utils import cool_places
+from ..utils import cool_places, heat_map
 
 router = APIRouter(prefix="/places", tags=["places"])
 
@@ -38,3 +40,19 @@ def cool(
         "note": "Check it's open before you go. In an emergency call "
                 f"{emergency_number(country_code)}.",
     }
+
+
+@router.get("/heatmap")
+def heatmap(
+    latitude: float = Query(..., ge=-85, le=85),
+    longitude: float = Query(..., ge=-180, le=180),
+    radius_km: float = Query(8.0, ge=2.0, le=15.0),
+):
+    """Ground temperature in about 1 km cells around the place, from NASA
+    satellites (8-day average, early afternoon), with the hottest and
+    coolest spots and a plain-words line about where you are."""
+    try:
+        return heat_map.grid(latitude, longitude, radius_km)
+    except Exception as e:
+        raise HTTPException(status_code=503,
+                            detail=f"Satellite heat map is not available right now ({type(e).__name__}).")

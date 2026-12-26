@@ -60,6 +60,8 @@ PRIVACY_SECTIONS = [
         "using your own messaging app; it does not pass through the WaveWarn server.",
         "Cool places come from OpenStreetMap, looked up by the WaveWarn server with "
         "coordinates rounded to about 1 km.",
+        "The heat map uses NASA satellite ground temperature, fetched by the WaveWarn "
+        "server; the street map under it is loaded by your phone from OpenStreetMap.",
     ]),
     ("Other services", [
         "Weather and air quality: Open-Meteo, OpenWeather, WAQI, OpenAQ and official "

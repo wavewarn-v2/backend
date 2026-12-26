@@ -2,7 +2,8 @@
 Nearest cool places: where to get out of the heat, drink water or get help.
 
 Data: OpenStreetMap through the Overpass API (free, worldwide, no key).
-Set OVERPASS_URL to use another Overpass server. Results are cached per
+Set OVERPASS_URL to use another Overpass server (comma list allowed); the
+public mirrors below are tried in turn when one is down or unreachable. Results are cached per
 ~1 km square for a day, so a city's phones share one request.
 
 Kinds (best for heat first):
@@ -30,6 +31,19 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 DEFAULT_URL = "https://overpass-api.de/api/interpreter"
+# overpass-api.de refuses connections from some cloud hosts (Render), so the
+# mirrors go first and it is the last resort.
+MIRRORS = [
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    DEFAULT_URL,
+]
+
+
+def _urls() -> List[str]:
+    own = [u.strip() for u in (os.getenv("OVERPASS_URL") or "").split(",") if u.strip()]
+    return own + [u for u in MIRRORS if u not in own]
 CACHE_S = 24 * 3600
 _cache: Dict[tuple, tuple] = {}
 _lock = threading.Lock()
@@ -46,22 +60,23 @@ KIND_RANK = {k: i for i, k in enumerate(KIND_LABEL)}
 
 
 def _query(lat: float, lon: float, radius_m: int) -> str:
-    a = f"(around:{radius_m},{lat},{lon})"
-    return f"""[out:json][timeout:20];
-(
-  nwr["amenity"="cooling_centre"]{a};
-  nwr["social_facility"="cooling_centre"]{a};
-  nwr["emergency"="cooling_centre"]{a};
-  nwr["amenity"~"^(hospital|clinic|doctors)$"]{a};
-  nwr["healthcare"~"^(hospital|clinic|centre)$"]{a};
-  nwr["amenity"="drinking_water"]{a};
-  nwr["drinking_water"="yes"]["amenity"~"^(fountain|water_point)$"]{a};
-  nwr["amenity"~"^(library|community_centre)$"]{a};
-  nwr["shop"="mall"]{a};
-  nwr["leisure"~"^(park|garden)$"]["name"]{a};
-  nwr["amenity"="pharmacy"]{a};
-);
-out center tags 300;"""
+    # A bounding box is far cheaper for Overpass than "around"; distance is
+    # worked out (and trimmed) afterwards in parse/fetch.
+    dlat = radius_m / 111_320
+    dlon = radius_m / (111_320 * max(0.2, math.cos(math.radians(lat))))
+    a = f"({lat - dlat:.5f},{lon - dlon:.5f},{lat + dlat:.5f},{lon + dlon:.5f})"
+    # One small output per kind, so busy kinds (clinics, pharmacies) can't
+    # crowd out the rare ones (cooling centres, water taps).
+    return f"""[out:json][timeout:25];
+(nwr["amenity"="cooling_centre"]{a}; nwr["social_facility"="cooling_centre"]{a};
+ nwr["emergency"="cooling_centre"]{a};); out center tags 20;
+nwr["amenity"="hospital"]{a}; out center tags 40;
+nw["amenity"~"^(clinic|doctors)$"]{a}; out center tags 30;
+(nw["amenity"="drinking_water"]{a};
+ nw["drinking_water"="yes"]["amenity"~"^(fountain|water_point)$"]{a};); out center tags 30;
+(nw["amenity"~"^(library|community_centre)$"]{a}; nw["shop"="mall"]{a};); out center tags 30;
+nwr["leisure"~"^(park|garden)$"]["name"]{a}; out center tags 30;
+nw["amenity"="pharmacy"]{a}; out center tags 30;"""
 
 
 def kind_of(tags: Dict[str, str]) -> Optional[str]:
@@ -144,16 +159,24 @@ def fetch(lat: float, lon: float, radius_m: int = 3000,
         if hit and now - hit[0] < CACHE_S:
             return [dict(p, distance_m=round(distance_m(lat, lon, p["lat"], p["lon"])))
                     for p in hit[1]]
-    url = (os.getenv("OVERPASS_URL") or DEFAULT_URL).strip()
     own = client is None
-    c = client or httpx.Client(timeout=25.0, headers={"User-Agent": "WaveWarn/1.0 (heat safety app)"})
+    c = client or httpx.Client(timeout=httpx.Timeout(28.0, connect=5.0), headers={"User-Agent": "WaveWarn/1.0 (heat safety app)"})
+    places = None
+    last: Optional[Exception] = None
     try:
-        r = c.post(url, data={"data": _query(key[0], key[1], radius_m + 1500)})
-        r.raise_for_status()
-        places = parse(r.json(), lat, lon)
+        for url in _urls():
+            try:
+                r = c.post(url, data={"data": _query(key[0], key[1], radius_m + 500)})
+                r.raise_for_status()
+                places = parse(r.json(), lat, lon)
+                break
+            except Exception as e:  # down, busy (429/504) or unreachable: next mirror
+                last = e
     finally:
         if own:
             c.close()
+    if places is None:
+        raise last or RuntimeError("no Overpass server answered")
     with _lock:
         _cache[key] = (now, places)
         if len(_cache) > 2000:

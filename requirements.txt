@@ -6,6 +6,8 @@ python-dotenv
 requests
 beautifulsoup4
 certifi
+# Satellite heat map tiles (utils/heat_map.py)
+pillow>=10
 # Forecast log in Postgres/Supabase (WAVEWARN_FORECAST_DB_URL)
 psycopg[binary]==3.2.*
 # AI one-liners (ANTHROPIC_API_KEY; Gemini/OpenAI backups use plain httpx)
