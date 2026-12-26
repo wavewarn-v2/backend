@@ -12,6 +12,13 @@ Once a day, in the morning (6 to 10 AM in the phone's own time), a phone
 whose home, current place or work has hours to avoid that day also gets
 "Today's safe hours": when to avoid being out, and when it is safe
 (heatwave/safe_hours.py, judged against the person's own heat limit).
+
+In the evening (6 to 9 PM local) a phone whose home or current place has a
+hot night, a very cold night or a run of hot days coming gets one short
+warning (heatwave/evening.py), early enough to get ready before bed.
+
+Every run also handles "Watch over someone" (heatwave/watch.py): the daily
+check-in for watched people and the alert to their family if no reply.
 """
 
 from __future__ import annotations
@@ -27,6 +34,8 @@ from ..utils import fcm, push_store
 QUIET_START, QUIET_END = 22, 6
 PLAN_HOURS = (6, 10)  # local hours the morning "safe hours" message may go out
 PLAN_ROLES = ("home", "here", "work")
+EVENING_HOURS = (18, 21)  # local hours the evening warning may go out
+EVENING_ROLES = ("home", "here")
 _run_lock = threading.Lock()
 last_run: Dict[str, Any] = {}
 
@@ -38,9 +47,10 @@ last_run: Dict[str, Any] = {}
 # the big ones.
 ROLE_KINDS = {
     # Away from the home city: only the big warnings where the person is.
-    "here": {"official", "heatwave", "cold_wave", "personal_heat"},
+    "here": {"official", "heatwave", "cold_wave", "personal_heat", "storm"},
     "home": None,  # all kinds
-    "work": {"official", "heatwave", "cold_wave", "personal_heat", "heat_stress", "air_quality"},
+    "work": {"official", "heatwave", "cold_wave", "personal_heat", "heat_stress", "air_quality",
+             "storm", "heavy_rain"},
     "saved": {"official", "heatwave", "cold_wave"},
 }
 
@@ -50,6 +60,15 @@ def wanted(role: Optional[str], kind: Optional[str]) -> bool:
         return True
     kinds = ROLE_KINDS.get(role, ROLE_KINDS["saved"])
     return kinds is None or kind in kinds
+
+
+def with_action(a: Dict[str, Any]) -> str:
+    """The alert text plus its first fixed action, so every push says what to do."""
+    body = (a.get("body") or "").strip()
+    steps = a.get("actions") or []
+    if steps and steps[0].lower() not in body.lower():
+        body = f"{body} Now: {steps[0]}.".strip()
+    return body
 
 
 def interval_minutes() -> int:
@@ -85,6 +104,22 @@ def _default_plan(lat: float, lon: float, cc: Optional[str],
     return (out.get("days") or [None])[0]
 
 
+def _default_evening(lat: float, lon: float, cc: Optional[str],
+                     heat_limit_c: Optional[float]) -> Optional[Dict[str, Any]]:
+    from ..routes.alerts import fetch_inputs
+    from . import evening
+
+    _, forecast, today = fetch_inputs(lat, lon, cc)
+    return evening.evening_message(evening.assess(forecast, today, heat_limit_c), cc)
+
+
+def evening_due(utc_offset_min: Optional[int], now_utc: datetime) -> Optional[str]:
+    local = now_utc + timedelta(minutes=int(utc_offset_min or 0))
+    if EVENING_HOURS[0] <= local.hour < EVENING_HOURS[1]:
+        return local.date().isoformat()
+    return None
+
+
 def plan_due(utc_offset_min: Optional[int], now_utc: datetime) -> Optional[str]:
     """The phone's local date if it is morning there, else None."""
     local = now_utc + timedelta(minutes=int(utc_offset_min or 0))
@@ -99,6 +134,8 @@ def run_once(
     send: Callable[..., str] = fcm.send,
     now_utc: Optional[datetime] = None,
     plan: Callable[..., Optional[Dict[str, Any]]] = _default_plan,
+    evening: Callable[..., Optional[Dict[str, Any]]] = _default_evening,
+    watch_risk: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Check every registered phone once. Returns a summary."""
     if not _run_lock.acquire(blocking=False):
@@ -106,9 +143,10 @@ def run_once(
     try:
         now_utc = now_utc or datetime.now(timezone.utc)
         summary = {"devices": 0, "places": 0, "sent": 0, "held_quiet": 0,
-                   "errors": 0, "removed": 0, "plans": 0}
+                   "errors": 0, "removed": 0, "plans": 0, "evenings": 0}
         cache: Dict[tuple, Optional[Dict[str, Any]]] = {}
         plan_cache: Dict[tuple, Optional[Dict[str, Any]]] = {}
+        evening_cache: Dict[tuple, Optional[Dict[str, Any]]] = {}
         for dev in push_store.list_devices():
             summary["devices"] += 1
             token = dev["token"]
@@ -144,7 +182,7 @@ def run_once(
                         status = send(
                             token,
                             f"{place.get('name') or 'WaveWarn'}: {a.get('title', 'Heat alert')}",
-                            a.get("body", ""),
+                            with_action(a),
                             {"alert_id": aid, "kind": a.get("kind"), "level": a.get("level"),
                              "place": place.get("name"), "priority": a.get("priority")},
                             high=high,
@@ -165,6 +203,10 @@ def run_once(
             if not drop:
                 status = _send_plan(dev, token, seen, now_utc, plan, plan_cache, send, summary)
                 drop = status == "unregistered"
+            if not drop:
+                status = _send_evening(dev, token, seen, now_utc, evening, evening_cache, send,
+                                       summary)
+                drop = status == "unregistered"
             if drop:
                 push_store.delete_device(token)
                 summary["removed"] += 1
@@ -172,6 +214,13 @@ def run_once(
             push_store.prune()
         except Exception:
             pass
+        try:
+            from . import watch
+
+            kw = {"risk": watch_risk} if watch_risk else {}
+            summary.update(watch.run(send=send, now_utc=now_utc, **kw))
+        except Exception as e:
+            summary["watch_failed"] = type(e).__name__
         summary["at"] = now_utc.isoformat(timespec="seconds")
         last_run.clear()
         last_run.update(summary)
@@ -216,6 +265,45 @@ def _send_plan(dev, token, seen, now_utc, plan, plan_cache, send, summary) -> Op
             push_store.mark_sent(token, pid)
             seen.add(pid)
             summary["plans"] += 1
+            summary["sent"] += 1
+        elif status != "unregistered":
+            summary["errors"] += 1
+        return status
+    return None
+
+
+def _send_evening(dev, token, seen, now_utc, evening, cache, send, summary) -> Optional[str]:
+    """At most one evening warning per phone per day."""
+    local_date = evening_due(dev.get("utc_offset_min"), now_utc)
+    if not local_date or any(s.endswith(f"|evening|{local_date}") for s in seen):
+        return None
+    places = [p for p in dev.get("places") or [] if (p.get("role") or "home") in EVENING_ROLES]
+    places.sort(key=lambda p: EVENING_ROLES.index(p.get("role") or "home"))
+    for place in places[:2]:
+        key = (round(place["lat"], 2), round(place["lon"], 2), place.get("country_code"),
+               place.get("heat_limit_c"))
+        if key not in cache:
+            try:
+                cache[key] = evening(place["lat"], place["lon"], place.get("country_code"),
+                                     place.get("heat_limit_c"))
+            except Exception:
+                cache[key] = None
+                summary["errors"] += 1
+        msg = cache[key]
+        if not msg:
+            continue
+        pid = f"{round(place['lat'], 2)},{round(place['lon'], 2)}|evening|{local_date}"
+        try:
+            status = send(token, f"{place.get('name') or 'Tonight'}: {msg['title']}", msg["body"],
+                          {"alert_id": pid, "kind": msg.get("kind") or "hot_night",
+                           "level": msg.get("level"), "place": place.get("name"),
+                           "priority": "normal"}, high=msg.get("level") == "red")
+        except Exception:
+            status = "error"
+        if status == "ok":
+            push_store.mark_sent(token, pid)
+            seen.add(pid)
+            summary["evenings"] += 1
             summary["sent"] += 1
         elif status != "unregistered":
             summary["errors"] += 1

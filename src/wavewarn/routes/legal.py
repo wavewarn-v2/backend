@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse
 
 router = APIRouter(tags=["legal"])
 
-UPDATED = "7 December 2026"
+UPDATED = "22 December 2026"
 
 PRIVACY_SECTIONS = [
     ("What WaveWarn does", [
@@ -41,6 +41,26 @@ PRIVACY_SECTIONS = [
         "Server logs keep the request path and time for troubleshooting, and IP "
         "addresses only in memory for rate limiting.",
     ]),
+    ("Watch over someone", [
+        "If you add someone to watch over, the server keeps the first name or nickname "
+        "you give, one place for them, rounded to about 1 km (to check their weather), their age group or heat "
+        "limit if you set one, the check-in time, and the push tokens of your phone and "
+        "theirs. No phone number, address or health details.",
+        "Their daily answers (\"I'm okay\" or \"I need help\") are kept for 30 days so "
+        "you can see the last week. Only phones holding the watch's secret key can see "
+        "them.",
+        "Only add someone who agrees to it. They can unlink their phone at any time, and "
+        "you can delete the watch, which deletes everything about it at once.",
+        "Check-ins help families notice trouble. They are not a medical alarm or an "
+        "emergency service, and a push message can arrive late or not at all.",
+    ]),
+    ("Emergency and cool places", [
+        "The emergency button calls your local emergency number from your own phone. "
+        "\"Share my location\" sends your position only to the person you choose, "
+        "using your own messaging app; it does not pass through the WaveWarn server.",
+        "Cool places come from OpenStreetMap, looked up by the WaveWarn server with "
+        "coordinates rounded to about 1 km.",
+    ]),
     ("Other services", [
         "Weather and air quality: Open-Meteo, OpenWeather, WAQI, OpenAQ and official "
         "warning feeds, queried by the WaveWarn server with coordinates only.",
@@ -56,9 +76,12 @@ PRIVACY_SECTIONS = [
         "Alerts are WaveWarn estimates from weather forecasts. They are not official "
         "warnings and not medical advice. Always follow your national weather service "
         "and local authorities.",
+        "WaveWarn is not an emergency service. If someone is confused, faints, stops "
+        "sweating or has very hot skin, call your local emergency number at once.",
     ]),
     ("Your choices", [
         "Turn off Push Notifications in Settings to remove this phone from the server.",
+        "Delete a watch, or leave one you were added to, from the Watch over someone screen.",
         "Turn off Location Services or Background Location at any time.",
         "Delete Account in Settings removes your account and everything WaveWarn keeps "
         "on the phone. See /delete-account for details.",
@@ -73,6 +96,8 @@ DELETE_SECTIONS = [
         "This deletes your sign-in account, your profile (name, email, phone number), "
         "and on the phone your saved places, settings and alert history. Push "
         "registration for the phone is removed from the server at the same time.",
+        "Watches you created are deleted with your account; delete them first from "
+        "Watch over someone if you want your family to know.",
     ]),
     ("If you no longer have the app", [
         "Email the address below from the email you signed up with and ask for your "

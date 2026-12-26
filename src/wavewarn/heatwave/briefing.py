@@ -21,7 +21,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from .heat_profile import HeatLimit
-from .personas import AQ_TIER_RANK, LEVEL_RANK, Persona, advice_for, heat_stress_tier
+from .personas import AQ_TIER_RANK, LEVEL_RANK, Persona, advice_for, emergency_number, heat_stress_tier
 
 HOT_FEELS_C = 32.0       # an hour this warm (feels-like) counts as hot
 VERY_HOT_FEELS_C = 38.0
@@ -32,7 +32,6 @@ VERY_COLD_FEELS_C = 5.0
 COLD_NIGHT_C = 10.0
 HOT_NIGHT_C = 28.0
 
-EMERGENCY = {"IN": "108 or 112"}
 
 COLD_STEPS = {
     "yellow": ["Cold nights ahead: wear layers and cover head and feet after dark.",
@@ -614,7 +613,7 @@ def build(
         "heat_limit": limit.to_dict() if limit else None,
         "steps": steps,
         "emergency": (f"Dizziness, confusion, fainting or very cold, numb skin is an emergency: "
-                      f"call {EMERGENCY.get((country_code or '').upper(), 'your local emergency number')}.")
+                      f"call {emergency_number(country_code)}.")
         if mode != "mild" else None,
         "today": {"max_c": tmax, "min_c": tmin, "uv_max": uv_max or None,
                   "rain_max_percent": rain_max or None, "air": air},

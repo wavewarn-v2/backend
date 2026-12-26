@@ -6,6 +6,9 @@ GET /me/briefing   - today's mode (heat / cold / mild), headline, steps that
                      10 days and any alerts
 GET /me/safe-hours - when it is safe for this person to work, travel,
                      exercise or be out, today and the next days
+GET /me/ride       - rider mode: the hours a delivery rider actually rides
+                     (lunch, dinner), judged for heat, lightning, rain,
+                     flooding, wind and air, with breaks and kit
 GET /me/ai-status  - which AI providers are set up for the headline
 """
 
@@ -18,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ..heatwave import briefing
 from ..heatwave.alert_engine import evaluate
 from ..heatwave import climatology
+from ..heatwave import ride as ride_mode
 from ..heatwave import safe_hours as safe
 from ..heatwave.heat_profile import compute_limit, home_climate, parse_health
 from ..heatwave.personas import PERSONAS, get_persona
@@ -189,6 +193,43 @@ def me_safe_hours(
                      activity=act, travel_mode=(travel_mode or "").strip().lower() or None,
                      duration_h=duration_h, days=days,
                      cold_sensitive=age in ("child", "older"))
+    out["location"] = {"latitude": latitude, "longitude": longitude, "country_code": cc}
+    out["disclaimer"] = ("WaveWarn estimate from the forecast and your heat profile. "
+                         "General guidance, not medical advice.")
+    return out
+
+
+@router.get("/ride", response_model=dict)
+def me_ride(
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    shifts: Optional[str] = Query(None, description="riding hours, e.g. 11-15,18-23"),
+    days: int = Query(2, ge=1, le=3),
+    country_code: Optional[str] = Query(None, description="ISO-2 country code"),
+    age: Optional[str] = Query(None),
+    health: Optional[str] = Query(None),
+    cooling: Optional[str] = Query(None),
+    tolerance: Optional[str] = Query(None),
+    home_summer_high_c: Optional[float] = Query(None, ge=-30, le=60),
+    home_month_high_c: Optional[float] = Query(None, ge=-40, le=60),
+    days_here: Optional[int] = Query(None, ge=0, le=100000),
+    used_to: Optional[str] = Query(None),
+    recent: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    """Rider mode: each riding hour judged for heat (against the rider's own
+    limit), lightning, rain, flooding, wind, fog and air, grouped by shift."""
+    cc = (country_code or "").strip().upper() or None
+    _, forecast, today = fetch_inputs(latitude, longitude, cc)
+    profile = dict(age=age, health=parse_health(health), routine="outdoor", cooling=cooling,
+                   tolerance=tolerance, home_summer_high_c=home_summer_high_c,
+                   home_month_high_c=home_month_high_c, used_to=used_to, recent=recent)
+
+    def limit_for_day(i: int, high: Optional[float]):
+        return compute_limit(**profile, place_high_c=high,
+                             days_here=None if days_here is None else days_here + i)
+
+    out = ride_mode.build(forecast=forecast, today=today, limit_for_day=limit_for_day,
+                          shifts=shifts, days=days)
     out["location"] = {"latitude": latitude, "longitude": longitude, "country_code": cc}
     out["disclaimer"] = ("WaveWarn estimate from the forecast and your heat profile. "
                          "General guidance, not medical advice.")

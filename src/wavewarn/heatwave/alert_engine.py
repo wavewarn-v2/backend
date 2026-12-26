@@ -14,13 +14,19 @@ Alert kinds, most important first:
   heat_stress  - heat stress during the persona's exposure hours
   warm_night   - nights that stay hot (personas with warm_nights)
   air_quality  - air quality at or above the persona's tier
+  storm        - thunderstorms (lightning) today or tomorrow
+  heavy_rain   - heavy rain today or tomorrow (roads may flood)
+
+Every alert also carries `actions`: the fixed steps for its kind and colour
+(heatwave/actions.py), so a colour always means the same thing to do.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
+from .actions import actions_for, level_name
 from .personas import (
     AQ_TIER_RANK,
     LEVEL_RANK,
@@ -31,7 +37,7 @@ from .personas import (
 
 LEVEL_LABEL = {"yellow": "Yellow", "orange": "Orange", "red": "Red"}
 KIND_ORDER = {"official": 0, "heatwave": 1, "cold_wave": 2, "personal_heat": 3, "heat_stress": 3,
-              "warm_night": 4, "air_quality": 5}
+              "warm_night": 4, "storm": 4, "heavy_rain": 5, "air_quality": 5}
 OFFICIAL_SEVERITY_LEVEL = {"Extreme": "red", "Severe": "orange", "Moderate": "yellow"}
 # Heat stress and air quality only look at today and tomorrow: further out
 # the hourly detail is too uncertain to act on.
@@ -47,9 +53,13 @@ class Alert:
     title: str
     body: str
     priority: str  # "high" (may notify at night) or "normal"
+    actions: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["level_name"] = level_name(self.level)["name"]
+        d["level_meaning"] = level_name(self.level)["meaning"]
+        return d
 
 
 def _hour_label(h: int) -> str:
@@ -230,6 +240,64 @@ def _air_quality_alerts(
     return []
 
 
+# Weather codes (WMO): thunderstorm, with hail; heavy rain and violent showers.
+STORM_CODES = {95: "orange", 96: "red", 99: "red"}
+HEAVY_RAIN_CODES = {65: "orange", 82: "orange", 63: "yellow", 81: "yellow"}
+
+
+def _rain_alerts(
+    days: List[Dict[str, Any]], key: str, today: Optional[str],
+) -> List[Alert]:
+    """Thunderstorms and heavy rain today and tomorrow, 6 AM to midnight.
+
+    A storm needs one stormy hour; heavy rain needs two or more hours of
+    heavy-rain codes with a high chance, so a passing shower does not alert."""
+    out: List[Alert] = []
+    for day in days[:SHORT_HORIZON_DAYS]:
+        date = day.get("date")
+        storm_hours, rain_hours = [], []
+        storm_level = rain_level = None
+        for h in day.get("hourly") or []:
+            hr = h.get("hour")
+            if not isinstance(hr, int) or hr < 6:
+                continue
+            w = h.get("weather") or {}
+            code = w.get("weather_code")
+            prob = w.get("precipitation_probability_percent")
+            prob = prob if isinstance(prob, (int, float)) else None
+            if code in STORM_CODES:
+                storm_hours.append(hr)
+                lv = STORM_CODES[code]
+                storm_level = lv if LEVEL_RANK.get(lv, 0) > LEVEL_RANK.get(storm_level or "", 0) \
+                    else storm_level
+            elif code in HEAVY_RAIN_CODES and (prob is None or prob >= 60):
+                rain_hours.append(hr)
+                lv = HEAVY_RAIN_CODES[code]
+                rain_level = lv if LEVEL_RANK.get(lv, 0) > LEVEL_RANK.get(rain_level or "", 0) \
+                    else rain_level
+        when = _day_label(date, today)
+        if storm_hours:
+            span = f"{_hour_label(min(storm_hours))} to {_hour_label(max(storm_hours) + 1)}"
+            out.append(Alert(
+                f"{key}|storm|{date}|{storm_level}", "storm", storm_level, date,
+                f"Thunderstorms {when}",
+                f"Lightning and strong gusts likely between {span}. "
+                "Plan travel around it and get indoors when you hear thunder.",
+                "high" if storm_level == "red" else "normal"))
+        if len(rain_hours) >= 2:
+            # Four or more hours of heavy rain: roads and underpasses can flood.
+            if len(rain_hours) >= 4 and rain_level == "orange":
+                rain_level = "red" if len(rain_hours) >= 6 else "orange"
+            span = f"{_hour_label(min(rain_hours))} to {_hour_label(max(rain_hours) + 1)}"
+            flood = " Low roads and underpasses may flood." if rain_level != "yellow" else ""
+            out.append(Alert(
+                f"{key}|heavy_rain|{date}|{rain_level}", "heavy_rain", rain_level, date,
+                f"Heavy rain {when}",
+                f"Heavy rain likely between {span}.{flood} Allow extra travel time.",
+                "normal"))
+    return out
+
+
 def _today_advice(
     daily: List[Dict[str, Any]], days: List[Dict[str, Any]],
     persona: Persona, today: Optional[str], country: Optional[str],
@@ -341,6 +409,10 @@ def evaluate(
     alerts += _heat_stress_alerts(days, persona, key, today, covered, country_code)
     alerts += _warm_night_alerts(heatwave, persona, key, horizon_dates, today)
     alerts += _air_quality_alerts(days, persona, key, today)
+    alerts += _rain_alerts(days, key, today)
+    for a in alerts:
+        if not a.actions:
+            a.actions = actions_for(a.kind, a.level, country_code)
 
     alerts.sort(key=lambda a: (KIND_ORDER[a.kind], -LEVEL_RANK.get(a.level, 0)))
     today_advice = _today_advice(daily, days, persona, today, country_code)

@@ -184,12 +184,27 @@ def get_persona(persona_id: str | None) -> Persona:
     return PERSONAS.get((persona_id or "").strip().lower(), PERSONAS[DEFAULT_PERSONA])
 
 
-EMERGENCY_NUMBERS = {"IN": "108 or 112"}
+# Ambulance / emergency numbers, worldwide. 112 works on any mobile phone in
+# most of the world, so it is the fallback where a country is not listed.
+EMERGENCY_NUMBERS = {
+    "IN": "108 or 112", "PK": "1122 or 115", "BD": "999", "LK": "1990 or 110",
+    "NP": "102", "AE": "998 or 999", "SA": "997 or 911", "QA": "999", "KW": "112",
+    "OM": "9999", "BH": "999", "EG": "123", "MA": "15 or 112", "DZ": "14",
+    "NG": "112", "KE": "999 or 112", "ZA": "10177 or 112", "GH": "112",
+    "US": "911", "CA": "911", "MX": "911", "BR": "192", "AR": "107", "CL": "131",
+    "CO": "123", "PE": "106", "GB": "999 or 112", "IE": "112 or 999",
+    "FR": "15 or 112", "ES": "112", "IT": "118 or 112", "PT": "112", "DE": "112",
+    "GR": "112 or 166", "TR": "112", "RU": "103 or 112", "CN": "120", "JP": "119",
+    "KR": "119", "TW": "119", "HK": "999", "SG": "995", "MY": "999", "TH": "1669",
+    "VN": "115", "PH": "911", "ID": "118 or 112", "AU": "000", "NZ": "111",
+}
+
+
+def emergency_number(country_code: str | None = None) -> str:
+    return EMERGENCY_NUMBERS.get((country_code or "").strip().upper(), "112")
 
 
 def advice_for(persona: Persona, level: str, country_code: str | None = None) -> str:
     """Advice text for a colour, with the right emergency number filled in."""
     text = persona.advice.get(level) or persona.advice.get("green", "")
-    number = EMERGENCY_NUMBERS.get((country_code or "").strip().upper(),
-                                   "your local emergency number")
-    return text.replace("{emergency}", number)
+    return text.replace("{emergency}", emergency_number(country_code))

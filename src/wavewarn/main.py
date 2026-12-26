@@ -36,6 +36,8 @@ from .routes import alerts
 from .routes import push
 from .routes import legal
 from .routes import me
+from .routes import watch
+from .routes import places
 from .middleware.logging import RequestLogMiddleware
 from .middleware.access import AccessMiddleware, AccessSettings, describe as describe_access
 
@@ -159,3 +161,5 @@ app.include_router(alerts.router)
 app.include_router(push.router)
 app.include_router(legal.router)
 app.include_router(me.router)
+app.include_router(watch.router)
+app.include_router(places.router)
