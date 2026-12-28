@@ -13,6 +13,7 @@ heatwave/heat_score.py). Weather comes from the provider layer, so the
 OpenWeather fallback works here too.
 """
 
+from ..utils.weather_codes import condition_from_wmo
 from fastapi import APIRouter, Query, HTTPException
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
@@ -407,6 +408,18 @@ def model_live_risk(
         cloud_now = _at(h.get("cloud_cover", []), idx)
 
         a = hourly_heat_assessment(t_now, rh_now, wind_now, radiation_now)
+        code_now = _at(h.get("weather_code", []), idx)
+        pop_now = _at(h.get("precipitation_probability", []), idx)
+        # The next three hours: is rain, a storm or snow on the way? (for the
+        # app's weather colours and the "rain soon" line)
+        soon_codes = [c for c in (h.get("weather_code") or [])[idx:idx + 4] if c is not None]
+        soon_pops = [p for p in (h.get("precipitation_probability") or [])[idx:idx + 4]
+                     if isinstance(p, (int, float))]
+        conds = [condition_from_wmo(c) for c in soon_codes]
+        wet_soon = next((k for k in ("thunderstorm", "snow", "rain", "showers", "drizzle")
+                         if k in conds), None)
+        if wet_soon is None and soon_pops and max(soon_pops) >= 70:
+            wet_soon = "rain"
 
         return {
             "ok": True,
@@ -427,6 +440,13 @@ def model_live_risk(
                 "wind_speed_kmh": wind_now,
                 "solar_radiation": radiation_now,
                 "cloud_cover_percent": cloud_now,
+                "weather_code": code_now,
+                "condition": condition_from_wmo(code_now),
+                "precipitation_probability_percent": pop_now,
+            },
+            "next_3h": {
+                "wet": wet_soon,
+                "rain_max_percent": max(soon_pops) if soon_pops else None,
             },
             "drivers": drivers_from_assessment(a),
         }

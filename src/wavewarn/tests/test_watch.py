@@ -386,3 +386,51 @@ def test_heat_map_grid_and_route(monkeypatch):
     monkeypatch.setattr(heat_map, "grid", lambda *a, **k: {"cells": [], "note": "x"})
     r = TestClient(app).get("/places/heatmap", params={"latitude": 13.0, "longitude": 77.59})
     assert r.status_code == 200 and r.json()["note"] == "x"
+
+
+def _wx_day(date, t, code=1, prob=0, wind=5):
+    d = day(date, [t] * 24, code=code, prob=prob)
+    for h in d["hourly"]:
+        h["weather"]["wind_speed_kmh"] = wind
+    return d
+
+
+def test_rider_every_condition():
+    from wavewarn.heatwave import ride
+    from wavewarn.heatwave.heat_profile import HeatLimit
+
+    lim = lambda i, h: HeatLimit(limit_c=38, base_c=39)
+
+    def run(d):
+        return ride.build(forecast={"days": [d]}, today=DATES[0], limit_for_day=lim)["days"][0]
+
+    cold = run(_wx_day(DATES[0], 2))
+    assert cold["status"] == "avoid"
+    assert "as cold as" in cold["shifts"][0]["summary"]
+    assert "Warm up indoors" in cold["shifts"][0]["breaks"]          # not shade breaks
+    assert not any("ORS" in k for k in cold["kit"]) and any("gloves" in k for k in cold["kit"])
+    # 8 degrees on a still day still feels cold at riding speed
+    assert run(_wx_day(DATES[0], 8))["status"] == "care"
+    # rain by chance alone (code says only cloud)
+    wet = run(_wx_day(DATES[0], 25, code=3, prob=85))
+    assert wet["status"] == "care" and "Rain" in wet["shifts"][0]["summary"]
+    snow = run(_wx_day(DATES[0], -1, code=73, prob=90))
+    assert snow["status"] == "avoid" and "Snow" in snow["shifts"][0]["summary"]
+    ice = run(_wx_day(DATES[0], 0, code=67, prob=90))
+    assert "Freezing rain" in ice["shifts"][0]["summary"]
+    assert run(_wx_day(DATES[0], 25, wind=55))["status"] == "care"
+    assert "Fog" in run(_wx_day(DATES[0], 15, code=45))["shifts"][0]["summary"]
+    assert run(_wx_day(DATES[0], 24))["status"] == "ok"
+
+
+def test_snow_and_wind_alerts():
+    from wavewarn.heatwave import alert_engine as ae
+
+    kinds = lambda d: {a.kind: a.level for a in ae._rain_alerts([d], "k", DATES[0])}
+    assert kinds(_wx_day(DATES[0], -1, code=73, prob=90)) == {"snow": "orange"}
+    k = kinds(_wx_day(DATES[0], 0, code=67, prob=90))
+    assert k == {"snow": "red"}
+    assert kinds(_wx_day(DATES[0], 20, wind=62)) == {"wind": "orange"}
+    assert kinds(_wx_day(DATES[0], 20)) == {}
+    from wavewarn.heatwave.actions import actions_for
+    assert actions_for("snow", "orange") and actions_for("wind", "red")

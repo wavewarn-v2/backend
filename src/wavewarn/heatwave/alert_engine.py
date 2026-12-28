@@ -37,7 +37,8 @@ from .personas import (
 
 LEVEL_LABEL = {"yellow": "Yellow", "orange": "Orange", "red": "Red"}
 KIND_ORDER = {"official": 0, "heatwave": 1, "cold_wave": 2, "personal_heat": 3, "heat_stress": 3,
-              "warm_night": 4, "storm": 4, "heavy_rain": 5, "air_quality": 5}
+              "warm_night": 4, "storm": 4, "snow": 4, "heavy_rain": 5, "wind": 5,
+              "air_quality": 5}
 OFFICIAL_SEVERITY_LEVEL = {"Extreme": "red", "Severe": "orange", "Moderate": "yellow"}
 # Heat stress and air quality only look at today and tomorrow: further out
 # the hourly detail is too uncertain to act on.
@@ -243,6 +244,10 @@ def _air_quality_alerts(
 # Weather codes (WMO): thunderstorm, with hail; heavy rain and violent showers.
 STORM_CODES = {95: "orange", 96: "red", 99: "red"}
 HEAVY_RAIN_CODES = {65: "orange", 82: "orange", 63: "yellow", 81: "yellow"}
+# Snow and freezing rain: icy roads. Freezing rain is the worst for travel.
+SNOW_CODES = {71: "yellow", 73: "yellow", 77: "yellow", 85: "yellow", 75: "orange", 86: "orange",
+              56: "orange", 57: "orange", 66: "orange", 67: "red"}
+WIND_LEVELS = [(75, "red"), (60, "orange"), (50, "yellow")]  # sustained km/h
 
 
 def _rain_alerts(
@@ -255,8 +260,14 @@ def _rain_alerts(
     out: List[Alert] = []
     for day in days[:SHORT_HORIZON_DAYS]:
         date = day.get("date")
-        storm_hours, rain_hours = [], []
-        storm_level = rain_level = None
+        storm_hours, rain_hours, snow_hours, wind_hours = [], [], [], []
+        storm_level = rain_level = snow_level = wind_level = None
+        ice = False
+        top_wind = 0.0
+
+        def up(cur, lv):
+            return lv if LEVEL_RANK.get(lv, 0) > LEVEL_RANK.get(cur or "", 0) else cur
+
         for h in day.get("hourly") or []:
             hr = h.get("hour")
             if not isinstance(hr, int) or hr < 6:
@@ -265,16 +276,24 @@ def _rain_alerts(
             code = w.get("weather_code")
             prob = w.get("precipitation_probability_percent")
             prob = prob if isinstance(prob, (int, float)) else None
+            wind = w.get("wind_speed_kmh")
+            if isinstance(wind, (int, float)):
+                for top, lv in WIND_LEVELS:
+                    if wind >= top:
+                        wind_hours.append(hr)
+                        wind_level = up(wind_level, lv)
+                        top_wind = max(top_wind, wind)
+                        break
             if code in STORM_CODES:
                 storm_hours.append(hr)
-                lv = STORM_CODES[code]
-                storm_level = lv if LEVEL_RANK.get(lv, 0) > LEVEL_RANK.get(storm_level or "", 0) \
-                    else storm_level
+                storm_level = up(storm_level, STORM_CODES[code])
+            elif code in SNOW_CODES and (prob is None or prob >= 50):
+                snow_hours.append(hr)
+                snow_level = up(snow_level, SNOW_CODES[code])
+                ice = ice or code in (56, 57, 66, 67)
             elif code in HEAVY_RAIN_CODES and (prob is None or prob >= 60):
                 rain_hours.append(hr)
-                lv = HEAVY_RAIN_CODES[code]
-                rain_level = lv if LEVEL_RANK.get(lv, 0) > LEVEL_RANK.get(rain_level or "", 0) \
-                    else rain_level
+                rain_level = up(rain_level, HEAVY_RAIN_CODES[code])
         when = _day_label(date, today)
         if storm_hours:
             span = f"{_hour_label(min(storm_hours))} to {_hour_label(max(storm_hours) + 1)}"
@@ -295,6 +314,25 @@ def _rain_alerts(
                 f"Heavy rain {when}",
                 f"Heavy rain likely between {span}.{flood} Allow extra travel time.",
                 "normal"))
+        if len(snow_hours) >= 2:
+            if len(snow_hours) >= 6 and snow_level == "yellow":
+                snow_level = "orange"
+            span = f"{_hour_label(min(snow_hours))} to {_hour_label(max(snow_hours) + 1)}"
+            what = "Freezing rain" if ice else "Snow"
+            out.append(Alert(
+                f"{key}|snow|{date}|{snow_level}", "snow", snow_level, date,
+                f"{what} {when}",
+                f"{what} likely between {span}. Roads and paths can turn icy. "
+                "Travel only if you must, slowly, and keep warm.",
+                "high" if snow_level == "red" else "normal"))
+        if len(wind_hours) >= 2:
+            span = f"{_hour_label(min(wind_hours))} to {_hour_label(max(wind_hours) + 1)}"
+            out.append(Alert(
+                f"{key}|wind|{date}|{wind_level}", "wind", wind_level, date,
+                f"Strong winds {when}",
+                f"Winds up to {top_wind:.0f} km/h between {span}. Watch for falling branches "
+                "and signboards; two-wheelers, take extra care.",
+                "high" if wind_level == "red" else "normal"))
     return out
 
 

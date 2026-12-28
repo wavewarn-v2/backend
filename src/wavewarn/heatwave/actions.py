@@ -115,6 +115,35 @@ RAIN = {
     ],
 }
 
+SNOW = {
+    "yellow": [
+        "Wear shoes with grip and walk carefully on icy paths",
+        "Allow extra travel time",
+    ],
+    "orange": [
+        "Avoid two-wheelers: roads can be icy",
+        "Keep warm layers, a torch and a charged phone with you",
+    ],
+    "red": [
+        "Stay off the roads if you can",
+        "Keep your home heated safely: never use a charcoal stove in a closed room",
+    ],
+}
+
+WIND = {
+    "yellow": [
+        "Tie down loose things on balconies and roofs",
+    ],
+    "orange": [
+        "Keep away from trees, hoardings and weak walls",
+        "Two-wheelers: slow down, gusts can push you sideways",
+    ],
+    "red": [
+        "Stay indoors if you can",
+        "Keep away from windows and power lines",
+    ],
+}
+
 AIR = {
     "yellow": [
         "Sensitive people: keep outdoor exercise short",
@@ -139,6 +168,8 @@ BY_KIND = {
     "cold_wave": COLD,
     "storm": STORM,
     "heavy_rain": RAIN,
+    "snow": SNOW,
+    "wind": WIND,
     "air_quality": AIR,
 }
 
@@ -166,7 +197,9 @@ def guide(country_code: Optional[str] = None) -> Dict[str, object]:
              "night": actions_for("warm_night", lv, country_code),
              "cold": actions_for("cold_wave", lv, country_code),
              "storm": actions_for("storm", lv, country_code),
-             "rain": actions_for("heavy_rain", lv, country_code)}
+             "rain": actions_for("heavy_rain", lv, country_code),
+             "snow": actions_for("snow", lv, country_code),
+             "wind": actions_for("wind", lv, country_code)}
             for lv in ("yellow", "orange", "red")
         ],
         "emergency_number": emergency_number(country_code),

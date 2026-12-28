@@ -47,10 +47,10 @@ last_run: Dict[str, Any] = {}
 # the big ones.
 ROLE_KINDS = {
     # Away from the home city: only the big warnings where the person is.
-    "here": {"official", "heatwave", "cold_wave", "personal_heat", "storm"},
+    "here": {"official", "heatwave", "cold_wave", "personal_heat", "storm", "snow"},
     "home": None,  # all kinds
     "work": {"official", "heatwave", "cold_wave", "personal_heat", "heat_stress", "air_quality",
-             "storm", "heavy_rain"},
+             "storm", "heavy_rain", "snow", "wind"},
     "saved": {"official", "heatwave", "cold_wave"},
 }
 
