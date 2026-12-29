@@ -513,6 +513,26 @@ def build(
         spans = " and ".join(_span(sg["from"], sg["to"]) for sg in care)
         steps.insert(0, f"Close to your limit {spans}: take breaks in shade and drink water.")
 
+    # Personal cold limit: the hours it feels colder than this person handles.
+    cold_lim = getattr(limit, "cold", None) if limit else None
+    if cold_lim is not None and cold_lim.asked:
+        wake = [r for r in rows_all if 6 <= r["hour"] < 23 and r["feels"] is not None]
+        below = [r for r in wake if r["feels"] < cold_lim.limit_c]
+        if below:
+            lo = min(below, key=lambda r: r["feels"])
+            very = lo["feels"] < cold_lim.avoid_c
+            span = _span(min(r["hour"] for r in below), max(r["hour"] for r in below) + 1)
+            steps.insert(0, (f"Very cold for you {span} (down to {lo['feels']:.0f}°, your cold limit "
+                             f"is {cold_lim.limit_c:.0f}°): keep trips short and wear warm layers."
+                             if very else
+                             f"Colder than your {cold_lim.limit_c:.0f}° cold limit {span}: "
+                             "wear layers and cover head and hands."))
+            if mode != "heat":
+                headline = (f"Below your {cold_lim.limit_c:.0f}° cold limit {span}, "
+                            f"down to {lo['feels']:.0f}°.")
+                if mode == "mild":
+                    mode, level = "cold", "yellow" if very else "green"
+
     # Best hours to be out: most comfortable feels-like between 6 AM and 9 PM.
     def comfort(r):
         return abs((r["feels"] if r["feels"] is not None else 99) - 24)
@@ -611,6 +631,7 @@ def build(
         "headline_source": "rules",
         "you": you,
         "heat_limit": limit.to_dict() if limit else None,
+        "cold_limit": limit.cold.to_dict() if limit is not None and limit.cold else None,
         "steps": steps,
         "emergency": (f"Dizziness, confusion, fainting or very cold, numb skin is an emergency: "
                       f"call {emergency_number(country_code)}.")

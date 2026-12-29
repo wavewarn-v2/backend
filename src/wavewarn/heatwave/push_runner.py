@@ -47,9 +47,9 @@ last_run: Dict[str, Any] = {}
 # the big ones.
 ROLE_KINDS = {
     # Away from the home city: only the big warnings where the person is.
-    "here": {"official", "heatwave", "cold_wave", "personal_heat", "storm", "snow"},
+    "here": {"official", "heatwave", "cold_wave", "personal_heat", "personal_cold", "storm", "snow"},
     "home": None,  # all kinds
-    "work": {"official", "heatwave", "cold_wave", "personal_heat", "heat_stress", "air_quality",
+    "work": {"official", "heatwave", "cold_wave", "personal_heat", "personal_cold", "heat_stress", "air_quality",
              "storm", "heavy_rain", "snow", "wind"},
     "saved": {"official", "heatwave", "cold_wave"},
 }
@@ -84,11 +84,12 @@ def is_quiet(utc_offset_min: Optional[int], now_utc: datetime) -> bool:
 
 
 def _default_check(lat: float, lon: float, persona: str, cc: Optional[str],
-                   heat_limit_c: Optional[float] = None) -> Dict[str, Any]:
+                   heat_limit_c: Optional[float] = None,
+                   cold_limit_c: Optional[float] = None) -> Dict[str, Any]:
     from ..routes.alerts import check_alerts
 
     return check_alerts(latitude=lat, longitude=lon, persona=persona, country_code=cc, days=3,
-                        heat_limit_c=heat_limit_c)
+                        heat_limit_c=heat_limit_c, cold_limit_c=cold_limit_c)
 
 
 def _default_plan(lat: float, lon: float, cc: Optional[str],
@@ -156,14 +157,16 @@ def run_once(
             drop = False
             for place in dev.get("places") or []:
                 limit = place.get("heat_limit_c")
+                cold = place.get("cold_limit_c")
                 key = (round(place["lat"], 2), round(place["lon"], 2), persona,
-                       place.get("country_code"), limit)
+                       place.get("country_code"), limit, cold)
                 if key not in cache:
                     summary["places"] += 1
                     try:
                         args = (place["lat"], place["lon"], persona, place.get("country_code"))
-                        cache[key] = (check(*args, heat_limit_c=limit) if limit is not None
-                                      else check(*args))
+                        extra = {k: v for k, v in (("heat_limit_c", limit),
+                                                   ("cold_limit_c", cold)) if v is not None}
+                        cache[key] = check(*args, **extra)
                     except Exception:
                         cache[key] = None
                         summary["errors"] += 1

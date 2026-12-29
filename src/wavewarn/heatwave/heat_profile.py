@@ -18,6 +18,9 @@ up) for the things heat-health guidance names as risk factors:
   heat builds up over days,
 * how the person says they handle heat.
 
+The same idea works for cold: a personal cold limit, the feels-like at or
+below which cold starts to be risky for this person (see compute_cold_limit).
+
 The numbers are starting points, not a medical model: each step is
 explained to the user, and they can be tuned with feedback later.
 """
@@ -62,11 +65,103 @@ HEALTH_WORDS = {
 }
 
 
+# ---------------------------------------------------------------- cold
+COLD_BASE_C = 10.0       # feels-like: below this a healthy adult used to mild winters takes care
+COLD_MIN_C, COLD_MAX_C = 0.0, 18.0
+COLD_AVOID_BAND_C = 7.0  # this far below the cold limit: avoid long spells outside
+# "What winters are you used to?"
+COLD_USED_TO = {
+    "very_cold": -4.0,  # snow, frost most nights (Kashmir, Moscow, Toronto)
+    "cold": -2.0,       # near freezing some nights (Delhi in January, London)
+    "cool": 0.0,        # cool nights, never freezing (Bengaluru, Pune)
+    "warm": 3.0,        # it never really gets cold (Chennai, Mumbai, Singapore)
+}
+WARMTH = ("heater", "blankets", "none")  # how the person keeps warm at home
+WORRIES = ("heat", "cold", "both")
+
+
+@dataclass
+class ColdLimit:
+    limit_c: float
+    base_c: float = COLD_BASE_C
+    reasons: List[Dict[str, Any]] = field(default_factory=list)
+    asked: bool = False  # the person answered the cold questions
+
+    @property
+    def avoid_c(self) -> float:
+        return self.limit_c - COLD_AVOID_BAND_C
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"limit_c": round(self.limit_c, 1), "avoid_c": round(self.avoid_c, 1),
+                "asked": self.asked,
+                "base_c": self.base_c, "reasons": self.reasons,
+                "group": "higher_risk" if self.limit_c >= 14 else
+                         "some_risk" if self.limit_c > self.base_c else "usual"}
+
+
+def compute_cold_limit(
+    *,
+    age: Optional[str] = None,
+    health: Optional[List[str]] = None,
+    routine: Optional[str] = None,
+    cold_used_to: Optional[str] = None,
+    warmth: Optional[str] = None,
+    cold_tolerance: Optional[str] = None,
+) -> ColdLimit:
+    """Feels-like at or below which cold is risky for this person, and why.
+    A higher limit means the person feels cold sooner."""
+    reasons: List[Dict[str, Any]] = []
+
+    def add(delta: float, text: str) -> None:
+        if delta:
+            reasons.append({"delta": round(delta, 1), "text": text})
+
+    cold_used_to = _pick(cold_used_to, COLD_USED_TO)
+    if cold_used_to:
+        add(COLD_USED_TO[cold_used_to], {
+            "very_cold": "You are used to freezing winters",
+            "cold": "You are used to cold winters",
+            "cool": "",
+            "warm": "Where you come from it never really gets cold",
+        }[cold_used_to])
+    age = _pick(age, AGES)
+    if age == "older":
+        add(3, "Aged 60 or more: the body keeps less heat and feels cold later")
+    elif age == "child":
+        add(1, "Children lose heat faster")
+    elif age == "middle":
+        add(1, "Aged 45 to 60")
+    risky = [h for h in (health or []) if h in ("heart", "bp", "lung", "diabetes", "kidney")]
+    if risky:
+        add(min(3, len(risky)), "Health: " + ", ".join(HEALTH_WORDS[h] for h in risky)
+            + " (cold strains the heart and lungs)")
+    if _pick(routine, ROUTINES) == "outdoor":
+        add(1, "Long hours outdoors")
+    elif _pick(routine, ROUTINES) in ("commute", "student"):
+        add(1, "Time outside early and late, when it is coldest")
+    warmth = _pick(warmth, WARMTH)
+    if warmth == "heater":
+        add(-1, "A heater at home helps the body recover")
+    elif warmth == "none":
+        add(2, "No way to warm up at home: cold builds up over cold nights")
+    tol = _pick(cold_tolerance, TOLERANCE)
+    if tol == "low":
+        add(2, "You said you feel cold easily")
+    elif tol == "high":
+        add(-2, "You said you handle cold well")
+    total = sum(r["delta"] for r in reasons)
+    limit = max(COLD_MIN_C, min(COLD_MAX_C, COLD_BASE_C + total))
+    reasons.sort(key=lambda r: -r["delta"])
+    return ColdLimit(limit_c=limit, reasons=reasons,
+                     asked=any(x is not None for x in (cold_used_to, warmth, tol)))
+
+
 @dataclass
 class HeatLimit:
     limit_c: float
     base_c: float
     reasons: List[Dict[str, Any]] = field(default_factory=list)
+    cold: Optional[ColdLimit] = None
 
     @property
     def caution_c(self) -> float:
@@ -80,6 +175,7 @@ class HeatLimit:
             "reasons": self.reasons,
             "group": "higher_risk" if self.limit_c <= 35.5 else
                      "some_risk" if self.limit_c < self.base_c else "usual",
+            **({"cold": self.cold.to_dict()} if self.cold else {}),
         }
 
 
@@ -110,6 +206,9 @@ def compute_limit(
     days_here: Optional[int] = None,
     used_to: Optional[str] = None,
     recent: Optional[str] = None,
+    cold_used_to: Optional[str] = None,
+    warmth: Optional[str] = None,
+    cold_tolerance: Optional[str] = None,
 ) -> HeatLimit:
     """Work out the personal limit and why.
 
@@ -196,7 +295,10 @@ def compute_limit(
     total = sum(r["delta"] for r in reasons)
     limit = max(MIN_LIMIT_C, min(MAX_LIMIT_C, BASE_LIMIT_C + total))
     reasons.sort(key=lambda r: r["delta"])
-    return HeatLimit(limit_c=limit, base_c=BASE_LIMIT_C, reasons=reasons)
+    cold = compute_cold_limit(age=age, health=health, routine=routine,
+                              cold_used_to=cold_used_to, warmth=warmth,
+                              cold_tolerance=cold_tolerance)
+    return HeatLimit(limit_c=limit, base_c=BASE_LIMIT_C, reasons=reasons, cold=cold)
 
 
 def home_climate(normals) -> Optional[Dict[str, Any]]:

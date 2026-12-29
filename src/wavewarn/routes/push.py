@@ -37,6 +37,7 @@ class Registration(BaseModel):
     utc_offset_min: int = Field(330, ge=-720, le=840)
     places: List[Place] = Field(default_factory=list, max_length=push_store.MAX_PLACES)
     heat_limit_c: Optional[float] = Field(None, ge=25, le=50, description="personal heat limit")
+    cold_limit_c: Optional[float] = Field(None, ge=-5, le=20, description="personal cold limit")
 
 
 class Unregister(BaseModel):
@@ -51,7 +52,8 @@ def register(reg: Registration):
     if persona not in PERSONAS:
         raise HTTPException(status_code=422, detail=f"persona must be one of {', '.join(PERSONAS)}")
     push_store.upsert_device(reg.token, reg.platform, persona, reg.utc_offset_min,
-                             [dict(p.model_dump(), heat_limit_c=reg.heat_limit_c) for p in reg.places])
+                             [dict(p.model_dump(), heat_limit_c=reg.heat_limit_c,
+                                   cold_limit_c=reg.cold_limit_c) for p in reg.places])
     return {"ok": True, "places": len(reg.places), "check_every_minutes": push_runner.interval_minutes()}
 
 

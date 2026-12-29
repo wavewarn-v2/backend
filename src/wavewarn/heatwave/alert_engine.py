@@ -37,7 +37,7 @@ from .personas import (
 
 LEVEL_LABEL = {"yellow": "Yellow", "orange": "Orange", "red": "Red"}
 KIND_ORDER = {"official": 0, "heatwave": 1, "cold_wave": 2, "personal_heat": 3, "heat_stress": 3,
-              "warm_night": 4, "storm": 4, "snow": 4, "heavy_rain": 5, "wind": 5,
+              "personal_cold": 3, "warm_night": 4, "storm": 4, "snow": 4, "heavy_rain": 5, "wind": 5,
               "air_quality": 5}
 OFFICIAL_SEVERITY_LEVEL = {"Extreme": "red", "Severe": "orange", "Moderate": "yellow"}
 # Heat stress and air quality only look at today and tomorrow: further out
@@ -197,6 +197,34 @@ def _personal_alerts(
                 f"{advice_for(persona, level, country)}")
         out.append(Alert(f"{key}|personal|{date}|{round(limit_c)}|{level}", "personal_heat",
                          level, date, title, body, "normal"))
+    return out
+
+
+def _personal_cold_alerts(
+    days: List[Dict[str, Any]], limit_c: float, key: str, today: Optional[str],
+) -> List[Alert]:
+    """Today and tomorrow, 6 AM to 11 PM: hours colder than this person's own cold limit."""
+    from .briefing import feels_like
+    from .heat_profile import COLD_AVOID_BAND_C
+
+    out = []
+    for day in days[:SHORT_HORIZON_DAYS]:
+        date = day.get("date")
+        hours = [(h["hour"], feels_like(h)) for h in day.get("hourly") or []
+                 if isinstance(h.get("hour"), int) and 6 <= h["hour"] < 23]
+        under = [(hr, f) for hr, f in hours if f is not None and f < limit_c]
+        if not under:
+            continue
+        low_hour, low = min(under, key=lambda x: x[1])
+        by = limit_c - low
+        level = "red" if by >= COLD_AVOID_BAND_C + 4 else "orange" if by >= COLD_AVOID_BAND_C else "yellow"
+        span = f"{_hour_label(min(hr for hr, _ in under))} to {_hour_label(max(hr for hr, _ in under) + 1)}"
+        out.append(Alert(
+            f"{key}|personal_cold|{date}|{round(limit_c)}|{level}", "personal_cold", level, date,
+            f"Colder than you handle well {_day_label(date, today)}",
+            f"It will feel like {low:.0f}° around {_hour_label(low_hour)}; your cold limit is "
+            f"{limit_c:.0f}°. Cold from {span}: wear layers, cover head and hands, keep trips short.",
+            "normal"))
     return out
 
 
@@ -418,6 +446,7 @@ def evaluate(
     today: Optional[str] = None,
     country_code: Optional[str] = None,
     heat_limit_c: Optional[float] = None,
+    cold_limit_c: Optional[float] = None,
 ) -> Dict[str, Any]:
     key = _place_key(latitude, longitude)
     all_daily = heatwave.get("daily") or []
@@ -444,6 +473,10 @@ def evaluate(
         mine = [a for a in mine if a.date not in covered]
         alerts += mine
         covered = covered | {a.date for a in mine}
+    if cold_limit_c is not None:
+        cold_dates = {a.date for a in alerts if a.kind == "cold_wave"}
+        alerts += [a for a in _personal_cold_alerts(days, cold_limit_c, key, today)
+                   if a.date not in cold_dates]
     alerts += _heat_stress_alerts(days, persona, key, today, covered, country_code)
     alerts += _warm_night_alerts(heatwave, persona, key, horizon_dates, today)
     alerts += _air_quality_alerts(days, persona, key, today)

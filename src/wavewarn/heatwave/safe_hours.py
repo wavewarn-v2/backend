@@ -166,13 +166,18 @@ def judge_hour(
     elif feels is not None and feels >= 32:
         worse("care", f"Feels {feels:.0f}°")
 
-    # Cold.
-    cold_care = COLD_CARE_C + (2 if cold_sensitive else 0)
-    cold_avoid = COLD_AVOID_C + (2 if cold_sensitive else 0)
+    # Cold: against the person's own cold limit when we have one.
+    cold_lim = getattr(limit, "cold", None)
+    if cold_lim is not None:
+        cold_care, cold_avoid = cold_lim.limit_c, cold_lim.avoid_c
+    else:
+        cold_care = COLD_CARE_C + (2 if cold_sensitive else 0)
+        cold_avoid = COLD_AVOID_C + (2 if cold_sensitive else 0)
     if feels is not None and feels < cold_avoid:
         worse("avoid", f"Feels {feels:.0f}°, very cold")
     elif feels is not None and feels < cold_care:
-        worse("care", f"Feels {feels:.0f}°, cold")
+        worse("care", f"Feels {feels:.0f}°, cold" + (
+            f", below your {cold_care:.0f}° cold limit" if cold_lim is not None else ""))
 
     # Outdoor work: the work-rest pattern can be stricter than the feels-like.
     pattern = None

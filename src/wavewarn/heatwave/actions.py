@@ -166,6 +166,7 @@ BY_KIND = {
     "warm_night": NIGHT,
     "hot_night": NIGHT,
     "cold_wave": COLD,
+    "personal_cold": COLD,
     "storm": STORM,
     "heavy_rain": RAIN,
     "snow": SNOW,

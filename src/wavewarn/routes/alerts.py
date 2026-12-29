@@ -73,6 +73,7 @@ def check_alerts(
     country_code: Optional[str] = Query(None, description="ISO-2 country code"),
     days: int = Query(3, ge=1, le=7, description="How many days ahead to alert on"),
     heat_limit_c: Optional[float] = Query(None, ge=25, le=50, description="Personal heat limit (feels-like) from /me/heat-profile"),
+    cold_limit_c: Optional[float] = Query(None, ge=-5, le=20, description="Personal cold limit (feels-like) from /me/heat-profile"),
 ) -> Dict[str, Any]:
     p = (persona or "").strip().lower()
     if p not in PERSONAS:
@@ -93,6 +94,7 @@ def check_alerts(
         today=today,
         country_code=cc,
         heat_limit_c=heat_limit_c,
+        cold_limit_c=cold_limit_c,
     )
     result["location"] = {"latitude": latitude, "longitude": longitude, "country_code": cc}
     result["official_status"] = (heatwave.get("official_warning") or {}).get("status")

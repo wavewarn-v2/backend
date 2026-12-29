@@ -109,8 +109,13 @@ def judge_ride(row: Dict[str, Any], limit) -> Dict[str, Any]:
     chill = ride_chill(row)
     feels = h.feels
     cold_kind = "ok"
-    if chill is not None and chill < COLD_CARE_C:
-        cold_kind = "avoid" if chill < COLD_AVOID_C else "care"
+    cold_lim = getattr(limit, "cold", None)
+    care_c = cold_lim.limit_c if cold_lim else COLD_CARE_C
+    avoid_c = cold_lim.avoid_c if cold_lim else COLD_AVOID_C
+    if chill is None and feels is not None and feels < care_c:
+        chill = feels  # a mild-day limit above 10°: no wind chill, just the air
+    if chill is not None and chill < care_c:
+        cold_kind = "avoid" if chill < avoid_c else "care"
         worse(cold_kind, f"Feels {chill:.0f}° on the bike, {'very cold' if cold_kind == 'avoid' else 'cold'}",
               "cold")
         feels = chill

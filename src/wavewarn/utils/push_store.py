@@ -101,6 +101,14 @@ def _limit(x: Any) -> Optional[float]:
     return round(v, 1) if 25 <= v <= 50 else None
 
 
+def _cold_limit(x: Any) -> Optional[float]:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 1) if -5 <= v <= 20 else None
+
+
 def clean_places(places: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     for p in places[:MAX_PLACES]:
@@ -120,6 +128,7 @@ def clean_places(places: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             # The person's own heat limit (feels-like), for personal alerts
             # and the morning safe-hours message.
             "heat_limit_c": _limit(p.get("heat_limit_c")),
+            "cold_limit_c": _cold_limit(p.get("cold_limit_c")),
         })
     return out
 

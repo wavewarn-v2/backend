@@ -434,3 +434,37 @@ def test_snow_and_wind_alerts():
     assert kinds(_wx_day(DATES[0], 20)) == {}
     from wavewarn.heatwave.actions import actions_for
     assert actions_for("snow", "orange") and actions_for("wind", "red")
+
+
+def test_personal_cold_limit():
+    from wavewarn.heatwave import ride, safe_hours
+    from wavewarn.heatwave.heat_profile import compute_limit, compute_cold_limit
+    from wavewarn.heatwave.briefing import _today_rows
+
+    base = compute_cold_limit()
+    assert base.limit_c == 10 and not base.asked
+    chennai_older = compute_cold_limit(age="older", cold_used_to="warm", warmth="none",
+                                       cold_tolerance="low")
+    assert chennai_older.limit_c == 18 and chennai_older.asked   # capped
+    kashmir = compute_cold_limit(cold_used_to="very_cold", warmth="heater", cold_tolerance="high")
+    assert kashmir.limit_c == 3
+    lim = compute_limit(age="older", cold_used_to="warm", warmth="none")
+    assert lim.cold.limit_c == 18 and lim.to_dict()["cold"]["limit_c"] == 18
+    # 14 degrees: fine for most, cold for someone with a high cold limit
+    row = _today_rows(_wx_day(DATES[0], 14))[12]
+    assert safe_hours.judge_hour(row, compute_limit()).kind == "ok"
+    h = safe_hours.judge_hour(row, lim)
+    assert h.kind == "care" and any("cold limit" in r for r in h.reasons)
+    # rider with a high cold limit gets cold advice at 14 degrees
+    out = ride.build(forecast={"days": [_wx_day(DATES[0], 14)]}, today=DATES[0],
+                     limit_for_day=lambda i, hi: lim)["days"][0]
+    assert out["status"] in ("care", "avoid") and any("gloves" in k for k in out["kit"])
+
+
+def test_personal_cold_alert():
+    from wavewarn.heatwave import alert_engine as ae
+
+    d = _wx_day(DATES[0], 9)
+    al = ae._personal_cold_alerts([d], 14, "k", DATES[0])
+    assert al and al[0].kind == "personal_cold" and "cold limit is 14" in al[0].body
+    assert ae._personal_cold_alerts([d], 8, "k", DATES[0]) == []

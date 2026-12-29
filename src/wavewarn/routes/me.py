@@ -81,6 +81,9 @@ def me_briefing(
     days_here: Optional[int] = Query(None, ge=0, le=100000, description="days since arriving; leave out if you live here"),
     used_to: Optional[str] = Query(None, description="very_hot | hot | warm | mild | cool"),
     recent: Optional[str] = Query(None, description="used | some | new"),
+    cold_used_to: Optional[str] = Query(None, description="very_cold | cold | cool | warm"),
+    warmth: Optional[str] = Query(None, description="heater | blankets | none"),
+    cold_tolerance: Optional[str] = Query(None, description="low | average | high"),
 ) -> Dict[str, Any]:
     p = (persona or "").strip().lower()
     if p not in PERSONAS:
@@ -94,7 +97,8 @@ def me_briefing(
     )
     profile = dict(age=age, health=parse_health(health), routine=routine, cooling=cooling,
                    tolerance=tolerance, home_summer_high_c=home_summer_high_c,
-                   home_month_high_c=home_month_high_c, used_to=used_to, recent=recent)
+                   home_month_high_c=home_month_high_c, used_to=used_to, recent=recent,
+                   cold_used_to=cold_used_to, warmth=warmth, cold_tolerance=cold_tolerance)
 
     def limit_for_day(i: int, high: Optional[float]):
         return compute_limit(**profile, place_high_c=high,
@@ -134,6 +138,9 @@ def me_heat_profile(
     tolerance: Optional[str] = None,
     used_to: Optional[str] = Query(None, description="very_hot | hot | warm | mild | cool"),
     recent: Optional[str] = Query(None, description="used | some | new"),
+    cold_used_to: Optional[str] = Query(None, description="very_cold | cold | cool | warm"),
+    warmth: Optional[str] = Query(None, description="heater | blankets | none"),
+    cold_tolerance: Optional[str] = Query(None, description="low | average | high"),
     quick: bool = Query(False, description="skip the home-town climate lookup"),
 ) -> Dict[str, Any]:
     """Home town climate (what heat the person is used to) and the personal
@@ -148,8 +155,10 @@ def me_heat_profile(
             home = None
     lim = compute_limit(age=age, health=parse_health(health), routine=routine,
                         cooling=cooling, tolerance=tolerance, used_to=used_to, recent=recent,
-                        home_summer_high_c=(home or {}).get("summer_high_c"))
-    return {"home": home, "heat_limit": lim.to_dict()}
+                        home_summer_high_c=(home or {}).get("summer_high_c"),
+                        cold_used_to=cold_used_to, warmth=warmth, cold_tolerance=cold_tolerance)
+    return {"home": home, "heat_limit": lim.to_dict(),
+            "cold_limit": lim.cold.to_dict() if lim.cold else None}
 
 
 @router.get("/safe-hours", response_model=dict)
@@ -171,6 +180,9 @@ def me_safe_hours(
     days_here: Optional[int] = Query(None, ge=0, le=100000),
     used_to: Optional[str] = Query(None, description="very_hot | hot | warm | mild | cool"),
     recent: Optional[str] = Query(None, description="used | some | new"),
+    cold_used_to: Optional[str] = Query(None, description="very_cold | cold | cool | warm"),
+    warmth: Optional[str] = Query(None, description="heater | blankets | none"),
+    cold_tolerance: Optional[str] = Query(None, description="low | average | high"),
 ) -> Dict[str, Any]:
     """Which hours are safe to work or travel: each waking hour judged
     against this person's own heat limit (plus work-rest steps for outdoor
@@ -183,7 +195,8 @@ def me_safe_hours(
     _, forecast, today = fetch_inputs(latitude, longitude, cc)
     profile = dict(age=age, health=parse_health(health), routine=routine, cooling=cooling,
                    tolerance=tolerance, home_summer_high_c=home_summer_high_c,
-                   home_month_high_c=home_month_high_c, used_to=used_to, recent=recent)
+                   home_month_high_c=home_month_high_c, used_to=used_to, recent=recent,
+                   cold_used_to=cold_used_to, warmth=warmth, cold_tolerance=cold_tolerance)
 
     def limit_for_day(i: int, high: Optional[float]):
         return compute_limit(**profile, place_high_c=high,
@@ -215,6 +228,9 @@ def me_ride(
     days_here: Optional[int] = Query(None, ge=0, le=100000),
     used_to: Optional[str] = Query(None),
     recent: Optional[str] = Query(None),
+    cold_used_to: Optional[str] = Query(None),
+    warmth: Optional[str] = Query(None),
+    cold_tolerance: Optional[str] = Query(None),
 ) -> Dict[str, Any]:
     """Rider mode: each riding hour judged for heat (against the rider's own
     limit), lightning, rain, flooding, wind, fog and air, grouped by shift."""
@@ -222,7 +238,8 @@ def me_ride(
     _, forecast, today = fetch_inputs(latitude, longitude, cc)
     profile = dict(age=age, health=parse_health(health), routine="outdoor", cooling=cooling,
                    tolerance=tolerance, home_summer_high_c=home_summer_high_c,
-                   home_month_high_c=home_month_high_c, used_to=used_to, recent=recent)
+                   home_month_high_c=home_month_high_c, used_to=used_to, recent=recent,
+                   cold_used_to=cold_used_to, warmth=warmth, cold_tolerance=cold_tolerance)
 
     def limit_for_day(i: int, high: Optional[float]):
         return compute_limit(**profile, place_high_c=high,
