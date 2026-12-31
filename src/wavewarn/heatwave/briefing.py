@@ -521,7 +521,8 @@ def build(
         if below:
             lo = min(below, key=lambda r: r["feels"])
             very = lo["feels"] < cold_lim.avoid_c
-            span = _span(min(r["hour"] for r in below), max(r["hour"] for r in below) + 1)
+            first, last = min(r["hour"] for r in below), max(r["hour"] for r in below)
+            span = "all day" if first <= 6 and last >= 22 else _span(first, last)
             steps.insert(0, (f"Very cold for you {span} (down to {lo['feels']:.0f}°, your cold limit "
                              f"is {cold_lim.limit_c:.0f}°): keep trips short and wear warm layers."
                              if very else
