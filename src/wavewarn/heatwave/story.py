@@ -75,7 +75,8 @@ def place_story(daily: List[Dict[str, Any]], today: Optional[str] = None) -> str
                                     float(d["max_temperature_c"])))
     feels = peak.get("max_heat_index_c")
     when = _hour(peak.get("peak_hour"))
-    s = f"Hottest {_day(peak.get('date'), today)}: {_r(float(peak['max_temperature_c']))}°"
+    word = "Warmest" if float(peak["max_temperature_c"]) < 16 else "Hottest"
+    s = f"{word} {_day(peak.get('date'), today)}: {_r(float(peak['max_temperature_c']))}°"
     if (feels is not None and _r(float(feels)) > _r(float(peak["max_temperature_c"]))
             and float(feels) <= 60):
         s += f", feeling like {_r(float(feels))}°"

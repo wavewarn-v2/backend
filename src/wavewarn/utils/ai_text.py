@@ -48,7 +48,10 @@ SYSTEM = (
     "words, in plain, friendly English, for the person described. Use only the "
     "facts given; never invent numbers, places or warnings. Say what matters "
     "most today and one thing to do. No emojis, no hashtags, no quotes, no "
-    "medical claims. Reply with the sentence only."
+    "medical claims. On a cold day (day_type cold) talk about staying warm "
+    "(layers, covering head and hands, a warm room at night), never about heat "
+    "or drinking water for heat; on a hot day talk about heat. Reply with the "
+    "sentence only."
 )
 
 _cache = TTLCache(ttl_seconds=3600, max_items=2048)

@@ -39,7 +39,7 @@ def ai_facts(b: Dict[str, Any], latitude: float, longitude: float) -> Dict[str, 
     peak = max(yours, key=lambda h: h["feels_like_c"], default=None) if b["mode"] == "heat" else \
         min(yours, key=lambda h: h["feels_like_c"], default=None) if b["mode"] == "cold" else None
     air = today.get("air") or {}
-    return {
+    out: Dict[str, Any] = {
         "place": [round(latitude, 2), round(longitude, 2)],
         "date": b.get("date"),
         "person": b["persona"]["label"],
@@ -55,9 +55,16 @@ def ai_facts(b: Dict[str, Any], latitude: float, longitude: float) -> Dict[str, 
         "uv_max": _r(today.get("uv_max")),
         "rain_chance_max_percent": _r(today.get("rain_max_percent")),
         "rule_based_line": b["headline"],
-        "their_heat_limit_feels_like_c": (b.get("heat_limit") or {}).get("limit_c"),
-        "their_day_plan": (b.get("you") or {}).get("text"),
     }
+    if b["mode"] == "cold":
+        # Cold day: the heat limit and heat plan would only mislead.
+        cl = b.get("cold_limit") or {}
+        out["their_cold_limit_feels_like_c"] = cl.get("limit_c") if cl.get("asked") else None
+        out["cold_advice"] = [s for s in b.get("steps") or []][:2]
+    else:
+        out["their_heat_limit_feels_like_c"] = (b.get("heat_limit") or {}).get("limit_c")
+        out["their_day_plan"] = (b.get("you") or {}).get("text")
+    return out
 
 
 def _r(x: Optional[float]) -> Optional[int]:
